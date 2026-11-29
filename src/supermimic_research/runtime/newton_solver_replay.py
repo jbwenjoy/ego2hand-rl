@@ -58,7 +58,10 @@ class SolverTrace:
         compiled_data.qvel[:] = v[0]
         compiled_data.ctrl[:] = self.commands["ctrl"][0][0]
         mujoco.mj_forward(model, compiled_data)
-        data = mjwarp.put_data(model, compiled_data, nworld=1, nconmax=512, njmax=1536)
+        data = mjwarp.put_data(
+            model, compiled_data, nworld=1,
+            nconmax=solver.mjw_data.naconmax, njmax=solver.mjw_data.njmax,
+        )
         data.qacc_warmstart.assign(self.warmstart)
         wp_model.opt.timestep.fill_(env.sim_dt)
         before, after = env.state_0, env.state_1

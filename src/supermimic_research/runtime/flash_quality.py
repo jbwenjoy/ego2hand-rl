@@ -122,6 +122,66 @@ def world_tips(body_poses, hand):
     return np.stack(points,axis=1)
 
 
+def play_recorded_controls(env, recorder, original, *, subdivision=1, stop_at_termination=True):
+    """Run the supplied actuator tape at its source clock and record terminal events."""
+    substeps = env.config.sim.substeps
+    count = len(original["command_joint_f"])
+    data = env.solver.mjw_data
+    events = []
+    try:
+        if (
+            env.config.auto_reset or subdivision < 1 or not count or count % substeps
+            or any(len(original["command_" + key]) != count for key in COMMANDS)
+        ):
+            raise ValueError("Replay requires complete actuator frames and explicit-reset simulation")
+        dt = env.sim_dt / subdivision
+        previous = data.time.numpy().copy()
+        epsilon = np.finfo(previous.dtype).eps
+        for frame in range(count // substeps):
+            env.timestep.assign(np.array([frame], dtype=np.int32))
+            env.episode_step.assign(np.array([frame], dtype=np.int32))
+            env.command.gather(env.timestep)
+            for tick in range(frame * substeps, (frame + 1) * substeps):
+                for key in COMMANDS:
+                    getattr(env.control, key).assign(original["command_" + key][tick])
+                for repeat in range(subdivision):
+                    state, successor = env.state_0, env.state_1
+                    state.clear_forces()
+                    env.solver.step(state, successor, env.control, env.contacts, dt)
+                    now = data.time.numpy()
+                    expected = previous + dt
+                    tolerance = 4 * epsilon * np.maximum(np.abs(expected), dt)
+                    index = tick * subdivision + repeat + 1
+                    if (not np.isfinite(now).all() or np.any(now <= previous)
+                            or np.any(np.abs(now - expected) > tolerance)):
+                        raise ValueError(f"Physics clock discontinuity at actuator substep {index}")
+                    if np.any(data.nacon.numpy() >= data.naconmax) or np.any(data.nefc.numpy() >= data.njmax):
+                        raise ValueError(f"Physics contact or constraint capacity reached at actuator substep {index}")
+                    previous = now.copy()
+                    if env.joint_actuator_limits is not None:
+                        env.joint_actuator_limits.enforce_velocity(successor)
+                        newton.eval_fk(env.model, successor.joint_q, successor.joint_qd, successor)
+                    env.state_0, env.state_1 = successor, state
+            recorder.end_frame()
+            env.termination.evaluate(env.state_0.body_q, env.timestep)
+            failed = bool(env.termination.terminated.numpy()[0])
+            truncated = bool(env.termination.truncated.numpy()[0])
+            causes = [name for name, arr in zip(env.termination.cause_names, env.termination.cause_arrays)
+                      if arr.numpy()[0]]
+            if failed or truncated or causes:
+                events.append(dict(interval=frame + 1, terminated=failed, truncated=truncated, causes=causes))
+            if stop_at_termination and (failed or truncated):
+                break
+    finally:
+        recorder.close()
+    trace = recorder.materialize()
+    for key in COMMANDS:
+        emitted = trace["command_" + key]
+        supplied = np.repeat(original["command_" + key], subdivision, axis=0)[:len(emitted)]
+        np.testing.assert_array_equal(emitted, supplied, err_msg=f"Replay changed actuator channel {key}")
+    return trace, events
+
+
 def repeat_control_trajectory(fresh_env, original, original_stop, source_frame_count, *, recorder_factory=SolverRecorder):
     """Re-execute identical low-level commands from a new explicit source reset."""
     env=fresh_env()
@@ -135,34 +195,12 @@ def repeat_control_trajectory(fresh_env, original, original_stop, source_frame_c
     intended=len(original["command_joint_f"])//sub
     stop=dict(failed=bool(original_stop["failed"] or intended!=source_frame_count-1),
               truncated=False,reason="end of supplied commands",termination_causes=[])
-    for i in range(intended):
-        env.timestep.assign(np.array([i],dtype=np.int32))
-        env.episode_step.assign(np.array([i],dtype=np.int32))
-        env.command.gather(env.timestep)
-        for s in range(i*sub,(i+1)*sub):
-            s0,s1=env.state_0,env.state_1
-            s0.clear_forces()
-            for k in COMMANDS:
-                getattr(env.control,k).assign(original["command_"+k][s])
-            env.solver.step(s0,s1,env.control,env.contacts,env.sim_dt)
-            if env.joint_actuator_limits is not None:
-                env.joint_actuator_limits.enforce_velocity(s1)
-                newton.eval_fk(env.model,s1.joint_q,s1.joint_qd,s1)
-            env.state_0,env.state_1=s1,s0
-        recorder.end_frame()
-        env.termination.evaluate(env.state_0.body_q,env.timestep)
-        failed=bool(env.termination.terminated.numpy()[0]); truncated=bool(env.termination.truncated.numpy()[0])
-        if failed or truncated:
-            stop=dict(failed=failed or i+1!=source_frame_count-1,truncated=truncated,reason="native episode ended",
-                      termination_causes=[name for name,arr in zip(env.termination.cause_names,env.termination.cause_arrays)
-                                          if arr.numpy()[0]])
-            break
-    recorder.close()
-    trace=recorder.materialize()
-    for k in COMMANDS:
-        a=trace["command_"+k]
-        if not np.array_equal(a,original["command_"+k][:len(a)]):
-            raise ValueError(f"Repeat changed stored actuator channel {k}")
+    trace, events = play_recorded_controls(env, recorder, original)
+    terminal = next((event for event in events if event["terminated"] or event["truncated"]), None)
+    if terminal:
+        stop = dict(failed=terminal["terminated"] or terminal["interval"] != source_frame_count - 1,
+                    truncated=terminal["truncated"], reason="native episode ended",
+                    termination_causes=terminal["causes"])
     return env,recorder,trace,stop
 
 

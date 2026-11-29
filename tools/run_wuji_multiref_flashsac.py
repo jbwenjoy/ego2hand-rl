@@ -11,6 +11,37 @@ import time
 from run_wuji_flashsac_smoke import LocalMetrics, append, config_for, dump, record_device
 
 
+def _fingerprint(record):
+    return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+
+
+def _resume_fingerprint(saved, parameters, curriculum_contract):
+    from importlib.metadata import version
+
+    physics = parameters["physics_identity"]
+    legacy_solver = "cb7e0594e33b950f409982c27d615583a4668be9768185dcc927171eed85f446"
+    dual_profile_solver = "78eca15be12b94a01f324da91bd1b0f8ba76574005e70d3e4f222199e6fa8a41"
+    solver_changed = (
+        physics["wuji_solver_source_sha256"] == dual_profile_solver
+        and saved.get("physics_identity", {}).get("wuji_solver_source_sha256") == legacy_solver
+        and tuple(version(package) for package in ("newton", "warp-lang", "mujoco", "mujoco-warp"))
+        == ("1.2.0", "1.14.0", "3.8.1", "3.8.1")
+    )
+    if solver_changed:
+        # The old mass-matrix call and control path are still used under this
+        # exact package set. Every other part of the source bank remains pinned.
+        physics = {**physics, "wuji_solver_source_sha256": legacy_solver}
+        parameters = {**parameters, "physics_identity": physics}
+    base = _fingerprint(parameters)
+    if "curriculum_protocol" in saved:
+        return _fingerprint({**curriculum_contract, "previous_fingerprint": base})
+    if (curriculum_contract["protocol"]["mode"] == "zero_object_assistance"
+            and saved.get("curriculum") == curriculum_contract["settings"]
+            and saved.get("voc_scale_override") == 0.0):
+        return base
+    return None
+
+
 def scaled_thresholds(thresholds, horizon, worlds):
     """Fit the upstream transition boundaries onto distinct whole native collections."""
     if horizon % worlds or horizon // worlds < len(thresholds):
@@ -28,6 +59,16 @@ def scaled_thresholds(thresholds, horizon, worlds):
 
 
 def run(args):
+    profile = getattr(args, "physics_profile", "legacy")
+    if profile == "warp311":
+        from supermimic_research.runtime.flash_newton15 import legacy_dof_targets
+
+        with legacy_dof_targets():
+            return _run(args, profile)
+    return _run(args, profile)
+
+
+def _run(args, profile):
     import jax
     import jax.numpy as jnp
     import numpy as np
@@ -60,6 +101,8 @@ def run(args):
                                upstream=args.upstream,out=args.out,steps=args.steps,
                                override=[f"training.device={args.device}",*args.override])
     cfg = config_for(cfg_args)
+    if profile == "warp311":
+        cfg.env.sim.nconmax = max(4096, int(cfg.env.sim.nconmax))
     OmegaConf.update(cfg,"env.contact.sides",["right"],force_add=True)
     if cfg.env.observation.get("use_relation_reward",False):
         for stage_cfg in cfg.curriculum.stages:
@@ -87,7 +130,8 @@ def run(args):
         cfg.training.checkpoint_path=str(args.resume_state)
         cfg.training.checkpoint.load_replay_path=str(args.resume_replay)
     training=instantiate_typed(cfg.training,TrainingConfig)
-    wp.config.kernel_cache_dir=str(args.upstream.parent/"cache/warp")
+    cache = args.out / "warp_cache" if profile == "warp311" else args.upstream.parent / "cache/warp"
+    wp.config.kernel_cache_dir=str(cache)
     start=time.perf_counter()
     allocations=[]
     shards, setups, extent=[],[],[]
@@ -122,6 +166,14 @@ def run(args):
             wuji_solver_source_sha256=hashlib.sha256(Path(flash_wuji.__file__).with_name("flash_solver.py").read_bytes()).hexdigest(),
             warp_version=wp.__version__,newton_version=getattr(newton,"__version__","unknown"),
         )
+        if profile == "warp311":
+            from importlib.metadata import version
+            from supermimic_research.runtime import flash_newton15
+
+            parameters["physics_identity"].update(
+                profile=profile, mujoco_version=version("mujoco"), mujoco_warp_version=version("mujoco-warp"),
+                compatibility_code_sha256=hashlib.sha256(Path(flash_newton15.__file__).read_bytes()).hexdigest(),
+            )
         environment["physics_identity"]=parameters["physics_identity"]
         if "right_finger_mean_actuator_torque_normalized" in joined.layout.block_names:
             from supermimic_research.runtime import flash_torque
@@ -130,7 +182,7 @@ def run(args):
             from supermimic_research.runtime import flash_relations,flash_relation_reward
             for module in (flash_relations,flash_relation_reward):
                 parameters["physics_identity"][module.__name__]=hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
-        fingerprint=hashlib.sha256(json.dumps(parameters,sort_keys=True).encode()).hexdigest()
+        fingerprint=_fingerprint(parameters)
         environment["source_fingerprint"]=fingerprint
         if args.max_rejected_collections:
             environment["max_rejected_collections"]=args.max_rejected_collections
@@ -146,21 +198,16 @@ def run(args):
                 raw_thresholds=raw_thresholds,mapped_thresholds=list(cfg.curriculum.thresholds),
                 object_scale_override=cfg.voc_scale_override,reset_settling_steps=cfg.reset.voc_decay_steps,
                 max_object_force=cfg.env.voc.max_force,max_object_torque=cfg.env.voc.max_torque)
-        legacy_fingerprint=fingerprint
         curriculum_contract=dict(previous_fingerprint=fingerprint,settings=environment["curriculum"],
                                  protocol=environment["curriculum_protocol"])
-        fingerprint=hashlib.sha256(json.dumps(curriculum_contract,sort_keys=True).encode()).hexdigest()
+        fingerprint=_fingerprint(curriculum_contract)
         environment["source_fingerprint"]=fingerprint
-        # Only accept old unassisted checkpoints if their actual stored stages and
-        # zero-VOC configuration still agree with this run.
         resume_legacy_fingerprint=None
-        if args.resume_state and args.curriculum_horizon_steps is None:
+        if args.resume_state and profile == "legacy":
             from flash_chord.training.checkpoint import read_checkpoint_metadata
             from flash_chord.training.checkpoint_metadata import checkpoint_config
             saved=checkpoint_config(read_checkpoint_metadata(args.resume_state))
-            if ("curriculum_protocol" not in saved and saved["curriculum"]==environment["curriculum"]
-                    and saved["voc_scale_override"]==0.0):
-                resume_legacy_fingerprint=legacy_fingerprint
+            resume_legacy_fingerprint=_resume_fingerprint(saved, parameters, curriculum_contract)
         metadata=build_checkpoint_metadata(environment,joined.policy_schema,joined.critic_schema)
         dump(args.out/"environment.json",environment)
         dump(args.out/"policy_schema.json",joined.policy_schema)
@@ -264,6 +311,7 @@ if __name__=="__main__":
     p.add_argument("--steps",type=int,required=True)
     p.add_argument("--worlds-per-reference",type=int,required=True)
     p.add_argument("--device",default="cpu")
+    p.add_argument("--physics-profile", choices=("legacy", "warp311"), default="legacy")
     p.add_argument("--capture-failure-substeps",action="store_true",help="Capture native CUDA solver states, controls, warm starts and contact pairs for the first rejected transition.")
     p.add_argument("--max-rejected-collections",type=int,default=0,help="For native-only training, allow this many captured single-world terminal successor failures to discard and recollect the entire vector. Zero stops immediately.")
     p.add_argument("--log-interval",type=int,default=4)

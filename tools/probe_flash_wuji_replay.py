@@ -23,7 +23,7 @@ from flash_chord.training.checkpoint_metadata import checkpoint_config
 from supermimic_research.runtime.flash_quality import COMMANDS,STATES,SolverRecorder
 
 
-def rebuilt(parquet,checkpoint,condition=False,sim_profile=None):
+def rebuilt(parquet,checkpoint,condition=False,sim_profile=None,*,contact_capacity=None):
     cfg=checkpoint_config(read_checkpoint_metadata(checkpoint))
     term=deepcopy(cfg['env']['termination'])
     apply_evaluation_composition(cfg,world_count=1,reset_mode='explicit')
@@ -34,6 +34,8 @@ def rebuilt(parquet,checkpoint,condition=False,sim_profile=None):
         cfg['env']['sim']['_target_'] = sim_profile
     elif condition and cfg['env']['sim'].get('_target_') != hand_profile:
         cfg['env']['sim']['_target_']='supermimic_research.runtime.flash_solver.WujiSimConfig'
+    if contact_capacity is not None:
+        cfg['env']['sim']['nconmax'] = contact_capacity
     cfg=OmegaConf.create(cfg)
     ec=instantiate_typed(cfg.env,RLEnvConfig)
     setup=setup_scene(parquet=parquet,control_fps=30.,motion_speed=1.,source_frame_playback=True,

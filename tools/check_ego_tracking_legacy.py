@@ -1,6 +1,8 @@
 """Verify the main branch's frozen G2 or whiteboard experiments in a new directory."""
 
 import argparse
+from contextlib import nullcontext
+from importlib.metadata import version
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -11,7 +13,9 @@ from supermimic_research.artifacts import file_pin
 from supermimic_research.strict_json import write_json
 
 
-def check(case: str, legacy_root: Path, output: Path) -> None:
+def check(case: str, legacy_root: Path, output: Path, *, profile="legacy") -> None:
+    if profile == "warp311" and not case.startswith("wipe"):
+        raise ValueError("The warp311 compatibility profile is for the FlashCHORD whiteboard cases")
     original = legacy_root.resolve(strict=True)
     expected = original / "runs/contact_timestep_closeout_v1"
     output = output.resolve()
@@ -24,12 +28,27 @@ def check(case: str, legacy_root: Path, output: Path) -> None:
             raise ValueError(f"Frozen input changed: {source}")
 
     # The legacy evaluators read several paths relative to their original checkout.
+    upgraded = profile == "warp311"
+    compatibility = nullcontext()
+    if upgraded:
+        from supermimic_research.runtime.flash_newton15 import legacy_dof_targets
+
+        compatibility = legacy_dof_targets()
     previous = Path.cwd()
     output.mkdir(parents=True, exist_ok=False)
-    trace = None
-    factory = None
     try:
         os.chdir(original)
+        with compatibility:
+            _check(case, output, expected, upgraded)
+    finally:
+        os.chdir(previous)
+
+
+def _check(case, output, expected, upgraded):
+    trace = None
+    factory = None
+    comparison = {}
+    try:
         if case == "g2":
             import replay_g2_timestep as replay
 
@@ -54,12 +73,19 @@ def check(case: str, legacy_root: Path, output: Path) -> None:
 
                 replay.rebuilt = observed_factory
         replay.OUT = output
+        overrides = {"expect_exact": False, "contact_capacity": 4096} if upgraded else {}
+        if case == "wipe-corrected":
+            result = replay.run_corrected(**overrides)
+            if upgraded:
+                comparison["corrected"] = result
+                _write_comparison(output, comparison)
+            return
         for factor in ((1,) if trace else (1, 2)):
-            replay.run(factor)
+            replay.run(factor, **overrides)
             stem = f"{prefix}_{factor}"
             before = json.loads((expected / f"{stem}.json").read_bytes())
             after = json.loads((output / f"{stem}.json").read_bytes())
-            if after != before:
+            if not upgraded and after != before:
                 changed = [key for key in set(before) | set(after) if before.get(key) != after.get(key)]
                 raise ValueError(f"{stem} differs from archived metrics: {sorted(changed)}")
             with np.load(expected / f"{stem}.npz", allow_pickle=False) as a, np.load(
@@ -67,8 +93,16 @@ def check(case: str, legacy_root: Path, output: Path) -> None:
             ) as b:
                 if set(a.files) != set(b.files):
                     raise ValueError(f"{stem} has a different signal layout")
-                for field in a.files:
-                    np.testing.assert_array_equal(a[field], b[field], err_msg=f"{stem}/{field}")
+                if upgraded:
+                    np.testing.assert_array_equal(a["source_pose"], b["source_pose"])
+                    error = np.linalg.norm(a["obj"][:, :3] - b["obj"][:, :3], axis=-1) * 1000
+                    comparison[stem] = dict(
+                        original=before, migrated=after, object_delta_max_mm=float(error.max()),
+                        object_delta_rms_mm=float(np.sqrt(np.mean(error**2))),
+                    )
+                else:
+                    for field in a.files:
+                        np.testing.assert_array_equal(a[field], b[field], err_msg=f"{stem}/{field}")
         if trace is not None:
             trace.detach()
             result = trace.verify_roundtrip("whiteboard_eraser_1_floating_base")
@@ -77,14 +111,24 @@ def check(case: str, legacy_root: Path, output: Path) -> None:
         if trace is not None:
             trace.detach()
             replay.rebuilt = factory
-        os.chdir(previous)
-    print(f"{case}: matches the saved metrics and signals exactly")
+    if upgraded:
+        _write_comparison(output, comparison)
+    else:
+        print(f"{case}: matches the saved metrics and signals exactly")
+
+
+def _write_comparison(output, cases):
+    write_json(output / "warp311.json", dict(
+        packages={name: version(name) for name in ("newton", "mujoco", "mujoco-warp", "warp-lang")},
+        requested_contact_capacity=4096, cases=cases,
+    ))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=("g2", "wipe", "wipe-bridge"))
+    parser.add_argument("case", choices=("g2", "wipe", "wipe-bridge", "wipe-corrected"))
+    parser.add_argument("--physics-profile", choices=("legacy", "warp311"), default="legacy")
     parser.add_argument("--legacy-root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     arguments = parser.parse_args()
-    check(arguments.case, arguments.legacy_root, arguments.out)
+    check(arguments.case, arguments.legacy_root, arguments.out, profile=arguments.physics_profile)

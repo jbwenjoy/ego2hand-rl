@@ -52,6 +52,16 @@ class FaceRecorder(SolverRecorder):
 
 
 def run(args):
+    profile = getattr(args, "physics_profile", "legacy")
+    if profile == "warp311":
+        from supermimic_research.runtime.flash_newton15 import legacy_dof_targets
+
+        with legacy_dof_targets():
+            return _run(args, profile)
+    return _run(args, profile)
+
+
+def _run(args, profile):
     start=monotonic()
     wp.set_device("cpu")
     meta=read_checkpoint_metadata(args.actor)
@@ -60,7 +70,8 @@ def run(args):
     stage=replace(tc.curriculum.stages[int(meta["curriculum_stage"])],voc_scale=0.)
     truth,human,frames=source_truth(args.parquet)
     def factory():
-        e=rebuilt(args.parquet,args.actor,True)
+        capacity = {"contact_capacity": 4096} if profile == "warp311" else {}
+        e=rebuilt(args.parquet,args.actor,True,**capacity)
         WarpRLEnv(e).set_curriculum(stage)
         e.reset(frame_id=0)
         if e.config.auto_reset or e.config.voc.max_force or e.config.voc.max_torque:
@@ -158,8 +169,15 @@ def run(args):
                  digit_shapes=[[idx for link in rec.hand.link_geometry if f"finger{k}_" in link.link_name
                                for idx in link.shape_ids] for k in range(1,6)],
                  mass_kg=bw/9.81)
-    write_json(args.out/"result.json",dict(actor=file_pin(args.actor),reference=file_pin(args.parquet),physics=physical,contact_binding=binding,
-              zero_residual=args.zero_residual,training_steps=int(meta["environment_steps"]),repeat_exact=True,seconds=monotonic()-start))
+    result = dict(actor=file_pin(args.actor),reference=file_pin(args.parquet),physics=physical,contact_binding=binding,
+                  zero_residual=args.zero_residual,training_steps=int(meta["environment_steps"]),
+                  repeat_exact=True,seconds=monotonic()-start)
+    if profile == "warp311":
+        from importlib.metadata import version
+
+        result["physics_profile"] = profile
+        result["solver_versions"] = {name: version(name) for name in ("newton", "mujoco", "mujoco-warp")}
+    write_json(args.out/"result.json",result)
     print(n,len(frames)-1,stop["termination_causes"],flush=True)
 
 
@@ -169,4 +187,5 @@ if __name__=="__main__":
         p.add_argument("--"+key,required=True,type=Path)
     p.add_argument("--zero-residual",action="store_true")
     p.add_argument("--reorientation-frames",type=int,nargs=2)
+    p.add_argument("--physics-profile", choices=("legacy", "warp311"), default="legacy")
     run(p.parse_args())

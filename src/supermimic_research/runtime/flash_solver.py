@@ -6,6 +6,8 @@ import mujoco
 import numpy as np
 from flash_chord.runtime import sim as flash_sim
 
+from supermimic_research.runtime.flash_newton15 import preserve_solver_conventions
+
 
 _upstream_build_solver = flash_sim.build_solver
 
@@ -43,7 +45,10 @@ def condition_solver(solver):
     data = mujoco.MjData(model)
     mujoco.mj_forward(model,data)
     mass = np.empty((model.nv, model.nv),dtype=float)
-    mujoco.mj_fullM(model,mass,data.qM)
+    if hasattr(data, "qM"):
+        mujoco.mj_fullM(model, mass, data.qM)
+    else:
+        mujoco.mj_fullM(model, data, mass)
     value = float(np.mean(mass.diagonal()[retained]))
     if not np.isfinite(value) or value <= 0:
         raise ValueError(f"Invalid effective mobile inertia {value}")
@@ -60,6 +65,7 @@ def condition_solver(solver):
 
 def build_solver(model,cfg):
     solver=_upstream_build_solver(model,cfg)
+    preserve_solver_conventions(solver)
     return condition_solver(solver) if isinstance(cfg,WujiSimConfig) else solver
 
 
