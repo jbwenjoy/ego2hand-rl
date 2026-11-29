@@ -127,10 +127,16 @@ def main(argv: list[str] | None = None) -> int:
     train.add_argument("--device", default="cuda:0")
     train.add_argument("--out", type=Path, required=True)
 
+    sac = commands.add_parser("train-sac", help="Train an RSL-RL 6 SAC comparison policy")
+    sac.add_argument("--reference", action="append", type=Path, required=True)
+    sac.add_argument("--config", type=Path, required=True)
+    sac.add_argument("--device", default="cuda:0")
+    sac.add_argument("--out", type=Path, required=True)
+
     infer = commands.add_parser("infer", help="Execute one complete or terminal rollout and record applied commands")
     infer.add_argument("--reference", type=Path, required=True)
     agent = infer.add_mutually_exclusive_group(required=True)
-    agent.add_argument("--run", type=Path, help="A trained PPO run directory")
+    agent.add_argument("--run", type=Path, help="A trained PPO or SAC run directory")
     agent.add_argument("--zero", action="store_true", help="Drive the reference with zero policy residual")
     infer.add_argument("--config", type=Path, help="Task configuration for the zero residual baseline")
     infer.add_argument("--device", default="cuda:0")
@@ -172,12 +178,18 @@ def main(argv: list[str] | None = None) -> int:
 
         result = train([load_reference(path) for path in args.reference], load_train_cfg(args.config),
                        args.out, args.device, args.resume)
+    elif args.command == "train-sac":
+        from .reference import load_reference
+        from .sac_runner import load_sac_cfg, train_sac
+
+        result = train_sac([load_reference(path) for path in args.reference], load_sac_cfg(args.config),
+                           args.out, args.device)
     elif args.command == "infer":
         from .reference import load_reference
         from .runner import infer, load_train_cfg
 
         if args.run and args.config:
-            parser.error("PPO inference uses the task config from its run receipt")
+            parser.error("Checkpoint inference uses the task config from its run receipt")
         cfg = load_train_cfg(args.config) if args.config else None
         result = infer(load_reference(args.reference), args.out, args.device, args.run, cfg)
     elif args.command == "replay":

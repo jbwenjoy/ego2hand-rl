@@ -25,24 +25,31 @@ TRAINING_INTERFACE = "wuji_float_wrist_ppo.v1"
 
 
 @dataclass(frozen=True)
-class TrainCfg:
+class RolloutCfg:
     task: TrackingCfg = field(default_factory=TrackingCfg)
     seed: int = 42
     worlds: int = 64
     steps_per_world: int = 20
     iterations: int = 109
-    learning_rate: float = 3e-4
 
     def __post_init__(self):
         for value in (self.worlds, self.steps_per_world, self.iterations):
             if type(value) is not int or value <= 0:
                 raise ValueError("Worlds, rollout length, and updates must be positive integers")
-        if not 0 < self.learning_rate < float("inf") or (self.worlds * self.steps_per_world) % 4:
-            raise ValueError("Require a positive learning rate and a rollout divisible into four minibatches")
 
     @classmethod
-    def from_values(cls, values: dict) -> TrainCfg:
+    def from_values(cls, values: dict) -> RolloutCfg:
         return cls(task=TrackingCfg(**values.get("task", {})), **{k: v for k, v in values.items() if k != "task"})
+
+
+@dataclass(frozen=True)
+class TrainCfg(RolloutCfg):
+    learning_rate: float = 3e-4
+
+    def __post_init__(self):
+        super().__post_init__()
+        if not 0 < self.learning_rate < float("inf") or (self.worlds * self.steps_per_world) % 4:
+            raise ValueError("Require a positive learning rate and a rollout divisible into four minibatches")
 
 
 def load_train_cfg(path: Path) -> TrainCfg:
@@ -126,16 +133,27 @@ def infer(reference: Reference, output: Path, device: str, run: Path | None, con
     # The original v1 receipts used this interface before labelling it explicitly.
     # Code hashes are provenance. Changes to learning or action semantics need new interfaces.
     if receipt and (
-        receipt["schema"] != "ego2hand.ppo.v1"
+        receipt["schema"] not in ("ego2hand.ppo.v1", "ego2hand.sac.v1")
         or receipt.get("policy_interface", POLICY_INTERFACE) != POLICY_INTERFACE
         or receipt["versions"] != _versions()
     ):
         raise ValueError("Checkpoint policy interface or dependency versions do not match")
-    cfg = TrainCfg.from_values(receipt["config"]) if receipt else config or TrainCfg()
+    agent = "zero_residual"
+    build = _runner
+    if receipt and receipt["schema"] == "ego2hand.sac.v1":
+        from .sac_runner import SacCfg, sac_runner
+
+        cfg = SacCfg.from_values(receipt["config"])
+        agent, build = "sac", sac_runner
+    elif receipt:
+        cfg = TrainCfg.from_values(receipt["config"])
+        agent = "ppo"
+    else:
+        cfg = config or TrainCfg()
     env = TrackingEnv([reference], 1, device, cfg.task, seed=cfg.seed, training=False, record=True)
     policy = None
     if receipt:
-        runner = _runner(env, cfg, None, device)
+        runner = build(env, cfg, None, device)
         runner.alg.load(_checkpoint(run, receipt, device), {"actor": True}, strict=True)
         policy = runner.get_inference_policy(device)
     data = env.data
@@ -178,7 +196,7 @@ def infer(reference: Reference, output: Path, device: str, run: Path | None, con
     report = dict(
         schema="ego2hand.controls.v1", reference=reference.identity, frames=len(positions),
         stop_reason="object_tracking" if failed else "source_end", source_end_frame=int(reference.frames[len(positions) - 1]),
-        agent="ppo" if receipt else "zero_residual", checkpoint=receipt["model"] if receipt else None,
+        agent=agent, checkpoint=receipt["model"] if receipt else None,
         reference_seen_in_training=reference.identity in receipt["references"] if receipt else None,
         backend="warp", device=device, nconmax=cfg.task.nconmax, njmax=cfg.task.njmax,
         versions=_versions(), elapsed_s=time.perf_counter() - start,

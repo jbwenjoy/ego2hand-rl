@@ -1,4 +1,4 @@
-"""Re-run both timesteps of one frozen G2 or whiteboard regression into a new directory."""
+"""Verify the main branch's frozen G2 or whiteboard experiments in a new directory."""
 
 import argparse
 import json
@@ -8,6 +8,7 @@ from pathlib import Path, PureWindowsPath
 import numpy as np
 
 from supermimic_research.artifacts import file_pin
+from supermimic_research.strict_json import write_json
 
 
 def check(case: str, legacy_root: Path, output: Path) -> None:
@@ -25,6 +26,8 @@ def check(case: str, legacy_root: Path, output: Path) -> None:
     # The legacy evaluators read several paths relative to their original checkout.
     previous = Path.cwd()
     output.mkdir(parents=True, exist_ok=False)
+    trace = None
+    factory = None
     try:
         os.chdir(original)
         if case == "g2":
@@ -38,8 +41,20 @@ def check(case: str, legacy_root: Path, output: Path) -> None:
 
             wp.set_device("cpu")
             prefix = "wipe"
+            if case == "wipe-bridge":
+                from supermimic_research.runtime.newton_solver_replay import SolverTrace
+
+                trace = SolverTrace()
+                factory = replay.rebuilt
+
+                def observed_factory(*args, **kwargs):
+                    env = factory(*args, **kwargs)
+                    trace.attach(env)
+                    return env
+
+                replay.rebuilt = observed_factory
         replay.OUT = output
-        for factor in (1, 2):
+        for factor in ((1,) if trace else (1, 2)):
             replay.run(factor)
             stem = f"{prefix}_{factor}"
             before = json.loads((expected / f"{stem}.json").read_bytes())
@@ -54,14 +69,21 @@ def check(case: str, legacy_root: Path, output: Path) -> None:
                     raise ValueError(f"{stem} has a different signal layout")
                 for field in a.files:
                     np.testing.assert_array_equal(a[field], b[field], err_msg=f"{stem}/{field}")
+        if trace is not None:
+            trace.detach()
+            result = trace.verify_roundtrip("whiteboard_eraser_1_floating_base")
+            write_json(output / "bridge.json", result)
     finally:
+        if trace is not None:
+            trace.detach()
+            replay.rebuilt = factory
         os.chdir(previous)
-    print(f"{case}: both timesteps match the saved metrics and signals exactly")
+    print(f"{case}: matches the saved metrics and signals exactly")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=("g2", "wipe"))
+    parser.add_argument("case", choices=("g2", "wipe", "wipe-bridge"))
     parser.add_argument("--legacy-root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     arguments = parser.parse_args()

@@ -120,7 +120,7 @@ def test_g2_warp_requires_explicit_noslip_ablation_and_preserves_stages(inputs, 
 
 
 def test_first_develop_ppo_checkpoint_still_emits_same_cpu_rollout(inputs, tmp_path):
-    pytest.importorskip("mjlab")
+    require_rsl5()
     cli("infer", "--reference", inputs["ppo_reference"], "--run", inputs["ppo_run"], "--device", "cpu",
         "--out", tmp_path / "rollout")
     with np.load(inputs["ppo_v1_controls"]) as old, np.load(tmp_path / "rollout/controls.npz") as new:
@@ -129,7 +129,7 @@ def test_first_develop_ppo_checkpoint_still_emits_same_cpu_rollout(inputs, tmp_p
 
 
 def test_first_develop_ppo_checkpoint_continues_with_same_update(inputs, tmp_path):
-    pytest.importorskip("mjlab")
+    require_rsl5()
     import torch
 
     output = tmp_path / "continuation"
@@ -141,14 +141,110 @@ def test_first_develop_ppo_checkpoint_continues_with_same_update(inputs, tmp_pat
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="The frozen FlashCHORD checkpoint uses the WSL environment")
-def test_frozen_whiteboard_matches_both_timestep_results(inputs, tmp_path):
+@pytest.mark.parametrize("case", ["wipe", "wipe-bridge"])
+def test_frozen_whiteboard_replay(inputs, tmp_path, case):
     root = Path(__file__).resolve().parents[1]
     legacy = Path(inputs["legacy_root"])
     env = dict(os.environ, PYTHONPATH=str(root / "src"),
                V2D_ASSETS_DIR=str(legacy / "runs/multiskill_oakink_compact_v1/physical/assets"))
     completed = subprocess.run(
-        [inputs["flash_python"], "-B", str(root / "tools/check_ego_tracking_legacy.py"), "wipe",
+        [inputs["flash_python"], "-B", str(root / "tools/check_ego_tracking_legacy.py"), case,
          "--legacy-root", str(legacy), "--out", str(tmp_path / "wipe")],
         env=env, capture_output=True, text=True,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
+    if case == "wipe-bridge":
+        bridge = read(tmp_path / "wipe/bridge.json")
+        assert bridge["substeps"] == 5040
+        assert bridge["pre_step_exact"] and bridge["post_step_exact"]
+        assert bridge["object_applied_force_zero"]
+
+
+def require_rsl6():
+    from importlib.metadata import version
+
+    pytest.importorskip("mjlab")
+    if version("rsl-rl-lib") != "6.0.0":
+        pytest.skip("Run this regression with the isolated SAC profile")
+
+
+def require_rsl5():
+    from importlib.metadata import version
+
+    pytest.importorskip("mjlab")
+    if version("rsl-rl-lib") != "5.4.2":
+        pytest.skip("The archived PPO checkpoint uses RSL-RL 5.4.2")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The frozen FlashSAC learner uses WSL")
+def test_flashsac_checkpoint_update_matches_main_and_develop(inputs, tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    legacy = Path(inputs["legacy_root"])
+    script = root / "tools/check_sdk_learner_resume.py"
+    receipts = []
+    for index, source in enumerate((legacy / "src", root / "src")):
+        output = tmp_path / f"update-{index}.json"
+        env = dict(os.environ, PYTHONPATH=str(source), JAX_PLATFORMS="cpu", OPENBLAS_NUM_THREADS="1")
+        completed = subprocess.run(
+            [inputs["flash_python"], "-B", str(script), inputs["flash_checkpoint_directory"],
+             str(inputs["flash_checkpoint_steps"]), str(output), "--digest"],
+            env=env, capture_output=True, text=True,
+        )
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+        receipts.append(read(output))
+    assert receipts[0] == receipts[1]
+    assert receipts[1]["update_after"] == receipts[1]["update_before"] + 1
+
+
+def test_sac_replay_uses_pre_reset_terminal_observation(inputs):
+    require_rsl6()
+    import torch
+
+    from supermimic_research.tasks.ego_tracking.env import TrackingCfg, TrackingEnv
+    from supermimic_research.tasks.ego_tracking.reference import load_reference
+    from supermimic_research.tasks.ego_tracking.sac_runner import SacCfg, replay_state, sac_runner
+
+    ref = load_reference(Path(inputs["ppo_reference"]))
+    task = TrackingCfg(random_start_fraction=0.0)
+    cfg = SacCfg(task=task, worlds=2, steps_per_world=4, iterations=1, warmup_transitions=4,
+                 hidden_dims=(32, 32), batch_size=4, replay_capacity=16)
+    env = TrackingEnv([ref], cfg.worlds, "cpu", cfg.task, seed=cfg.seed, training=True)
+    env.frame[0] = len(ref.frames) - 2
+    runner = sac_runner(env, cfg, None, "cpu")
+    with torch.inference_mode():
+        obs = env.get_observations()
+        action = runner.alg.act(obs)
+        post_reset_obs, rewards, dones, extras = env.step(action)
+        runner.alg.process_env_step(post_reset_obs, rewards, dones, extras)
+    assert dones.tolist() == [True, False]
+    buffer = replay_state(runner.alg.storage)
+    terminal_obs = extras["final_obs"]["policy"][0]
+    assert terminal_obs[0].item() == 1.0
+    assert post_reset_obs["policy"][0, 0].item() == 0.0
+    torch.testing.assert_close(buffer["next_observations"]["policy"][0, 0], terminal_obs, rtol=0, atol=0)
+
+
+def test_sac_updates_and_reloads_policy_with_replay_evidence(inputs, tmp_path):
+    require_rsl6()
+    import torch
+
+    recipe = tmp_path / "smoke.toml"
+    recipe.write_text(
+        "worlds=4\nsteps_per_world=4\niterations=3\nhidden_dims=[32,32]\n"
+        "warmup_transitions=8\nbatch_size=8\nupdates_per_iteration=2\nreplay_capacity=128\n"
+        "[task]\nrandom_start_fraction=0.0\n", encoding="utf-8",
+    )
+    ref = inputs["ppo_reference"]
+    run = tmp_path / "run"
+    cli("train-sac", "--reference", ref, "--config", recipe, "--device", "cpu", "--out", run)
+    receipt = read(run / "run.json")
+    assert receipt["environment_steps"] == receipt["replay_transitions"] == 48
+    assert receipt["critic_updates"] == 6
+    buffer = torch.load(run / "replay.pt", map_location="cpu", weights_only=True)
+    assert buffer["actions"].shape == (12, 4, 26)
+    assert buffer["next_observations"]["policy"].shape[:2] == (12, 4)
+    assert torch.isfinite(buffer["rewards"]).all()
+    cli("infer", "--reference", ref, "--run", run, "--device", "cpu", "--out", tmp_path / "live")
+    cli("replay", tmp_path / "live", "--reference", ref, "--out", tmp_path / "replay")
+    metrics = read(tmp_path / "replay/replay.json")["metrics"]
+    assert metrics["max_qpos_delta"] == metrics["max_qvel_delta"] == 0
