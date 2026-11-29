@@ -69,6 +69,8 @@ ego2hand replay-g2 <bundle> --engine warp --device cpu --disable-noslip --out <w
 
 在冻结的 FlashCHORD 环境中运行 `python tools/check_ego_tracking_legacy.py wipe-bridge --legacy-root <main> --out <dir>` 可复跑这一对照。它通过独立的 MuJoCo Warp 数据对象重新积分，逐子步核查状态转换前后的广义状态，并检查物体外力为零。
 
+Newton 1.2.0 搭配 MuJoCo Warp 3.11.0 时，在方盒场景初始化中调用了已移除的 `ls_parallel`。独立的 Newton 1.5.2 环境通过同一静置接触检查，末端高度为 0.09989 m。导入真实白板擦时已定位到下一处兼容性差异：旧 `joint_target_pos` 采用自由度布局，新 builder 的 `joint_target_q` 采用关节坐标布局，包含球关节四元数填充位。真实模型需要明确转换腕部和手指目标，随后复跑工作面载荷与换向用例。 [Newton 对 MuJoCo Warp 3.11 的依赖更新](https://github.com/newton-physics/newton/releases/tag/v1.5.0)
+
 ## SAC 对照入口
 
 在现有 PPO 环境旁为 RSL-RL 6.0.0 安装独立目录。仅对 SAC 命令设置模块搜索路径，PPO 继续使用锁文件中的 5.4.2。mjlab 1.6.0 的 Python 依赖声明仍锁定 5.4.2，SAC 复用它的仿真层与本项目的环境接口。
