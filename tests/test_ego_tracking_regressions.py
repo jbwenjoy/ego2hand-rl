@@ -133,31 +133,108 @@ def test_first_develop_ppo_checkpoint_continues_with_same_update(inputs, tmp_pat
     import torch
 
     output = tmp_path / "continuation"
-    cli("train", "--reference", inputs["ppo_reference"], "--resume", inputs["ppo_resume_run"],
-        "--config", inputs["ppo_resume_config"], "--device", "cpu", "--out", output)
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        cli("train", "--reference", inputs["ppo_reference"], "--resume", inputs["ppo_resume_run"],
+            "--config", inputs["ppo_resume_config"], "--device", "cpu", "--out", output)
+    finally:
+        torch.set_num_threads(threads)
     expected = torch.load(inputs["ppo_v1_continuation_state"], map_location="cpu", weights_only=True)
     actual = torch.load(output / "model.pt", map_location="cpu", weights_only=True)
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="The frozen FlashCHORD checkpoint uses the WSL environment")
-@pytest.mark.parametrize("case", ["wipe", "wipe-bridge"])
-def test_frozen_whiteboard_replay(inputs, tmp_path, case):
+def _whiteboard_fixture(inputs, tmp_path, case, *, migrated=False):
     root = Path(__file__).resolve().parents[1]
     legacy = Path(inputs["legacy_root"])
-    env = dict(os.environ, PYTHONPATH=str(root / "src"),
+    overlay = inputs.get("flash_newton15_overlay")
+    if migrated and overlay is None:
+        pytest.skip("The Newton 1.5.2 compatibility profile is not configured")
+    paths = [overlay, str(root / "src")] if migrated else [str(root / "src")]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths),
                V2D_ASSETS_DIR=str(legacy / "runs/multiskill_oakink_compact_v1/physical/assets"))
+    output = tmp_path / "wipe"
     completed = subprocess.run(
         [inputs["flash_python"], "-B", str(root / "tools/check_ego_tracking_legacy.py"), case,
-         "--legacy-root", str(legacy), "--out", str(tmp_path / "wipe")],
+         "--legacy-root", str(legacy), "--out", str(output),
+         "--physics-profile", "warp311" if migrated else "legacy"],
         env=env, capture_output=True, text=True,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
+    return output
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The frozen FlashCHORD checkpoint uses the WSL environment")
+@pytest.mark.parametrize("case", ["wipe", "wipe-bridge", "wipe-corrected"])
+def test_frozen_whiteboard_replay(inputs, tmp_path, case):
+    output = _whiteboard_fixture(inputs, tmp_path, case)
     if case == "wipe-bridge":
-        bridge = read(tmp_path / "wipe/bridge.json")
+        bridge = read(output / "bridge.json")
         assert bridge["substeps"] == 5040
         assert bridge["pre_step_exact"] and bridge["post_step_exact"]
         assert bridge["object_applied_force_zero"]
+    if case == "wipe-corrected":
+        result = read(output / "wipe_corrected.json")
+        assert result["control_intervals"] == result["first_terminal_event"]["interval"] == 163
+        assert result["dual_loaded_before_terminal"] == 18
+        assert result["forward"]["directional_progress"] > 0
+        assert result["reversal"]["directional_progress"] < 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Newton 1.5.2 compatibility uses the WSL environment")
+@pytest.mark.parametrize("case", ["wipe", "wipe-bridge", "wipe-corrected"])
+def test_migrated_whiteboard_replay(inputs, tmp_path, case):
+    output = _whiteboard_fixture(inputs, tmp_path, case, migrated=True)
+    report = read(output / "warp311.json")
+    assert report["packages"]["mujoco-warp"] == "3.11.0"
+    assert report["packages"]["newton"] == "1.5.2"
+    if case == "wipe":
+        assert set(report["cases"]) == {"wipe_1", "wipe_2"}
+        for row in report["cases"].values():
+            assert row["migrated"]["simulated_steps"] == row["original"]["simulated_steps"]
+            assert row["migrated"]["supported"] > 0
+    elif case == "wipe-bridge":
+        bridge = read(output / "bridge.json")
+        assert bridge["substeps"] == 5040
+        assert bridge["pre_step_exact"] and bridge["post_step_exact"]
+        assert bridge["object_applied_force_zero"]
+    else:
+        result = report["cases"]["corrected"]
+        assert result["control_intervals"] == 163 and result["source_work_intervals"] == 284
+        assert result["first_terminal_event"]["interval"] < result["forward"]["intervals"][0]
+        assert result["dual_loaded_before_terminal"] == 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The FlashCHORD training stack uses WSL")
+def test_migrated_flashsac_trains_with_imagination(inputs, tmp_path):
+    overlay, upstream = inputs.get("flash_newton15_overlay"), inputs.get("flash_upstream")
+    if overlay is None or upstream is None:
+        pytest.skip("Configure both the Newton compatibility overlay and the frozen upstream checkout")
+    root = Path(__file__).resolve().parents[1]
+    legacy = Path(inputs["legacy_root"])
+    assets = legacy / "runs/multiskill_oakink_compact_v1/physical/assets"
+    reference = assets / ("human_motion_data/oakink2/processed/sequence_id=whiteboard_A002_ed3a/"
+                          "robot_name=wuji_hand2/data.parquet")
+    output = tmp_path / "hybrid"
+    command = [inputs["flash_python"], "-B", str(root / "tools/run_wuji_multiref_flashsac.py"), "train",
+               "--out", str(output), "--steps", "24", "--worlds-per-reference", "2", "--upstream", upstream,
+               "--assets", str(legacy / "runs/flashchord_wuji_asset_v1"), "--parquet", str(reference),
+               "--evaluation-adaptation", "--physics-profile", "warp311", "--hybrid", "--wm-history", "3",
+               "--wm-batch", "4", "--wm-every", "1", "--wm-warmup", "1"]
+    for override in ("sim._target_=supermimic_research.runtime.flash_solver.WujiSimConfig",
+                     "training.replay.capacity=64", "training.replay.minimum_size=4", "training.replay.batch_size=4"):
+        command.extend(["--override", override])
+    paths = os.pathsep.join((overlay, str(root / "src")))
+    env = dict(os.environ, PYTHONPATH=paths, V2D_ASSETS_DIR=str(assets), OPENBLAS_NUM_THREADS="1")
+    completed = subprocess.run(command, env=env, capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    result = read(output / "result.json")
+    assert result["learner_steps"] == 24 and result["role"] == "per_reference_adaptation"
+    assert result["native_sac_critic_updates"] == 9
+    assert result["auxiliary"]["world_model_updates"] == 10
+    assert result["auxiliary"]["imagined_actor_updates"] == 9
+    assert result["auxiliary"]["aux_skipped"] == 0
 
 
 def require_rsl6():
@@ -194,6 +271,41 @@ def test_flashsac_checkpoint_update_matches_main_and_develop(inputs, tmp_path):
         receipts.append(read(output))
     assert receipts[0] == receipts[1]
     assert receipts[1]["update_after"] == receipts[1]["update_before"] + 1
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.getenv("EGO2HAND_GPU_REGRESSION") != "1",
+                    reason="The archived FlashSAC training job resumes on WSL CUDA")
+def test_frozen_flashsac_training_job_resumes_after_migration(inputs, tmp_path):
+    ledger = inputs.get("flash_resume_ledger")
+    if ledger is None:
+        pytest.skip("The archived training command is not configured")
+    root = Path(__file__).resolve().parents[1]
+    assets = Path(inputs["legacy_root"]) / "runs/multiskill_oakink_compact_v1/physical/assets"
+    checkpoints = Path(inputs["flash_checkpoint_directory"])
+    steps = inputs["flash_checkpoint_steps"]
+    job = next(row for row in read(Path(ledger)) if (row["job"], row["status"]) == ("cold_train", "completed"))
+    recorded = job["command"]
+    worlds = int(recorded[recorded.index("--worlds-per-reference") + 1])
+    output = tmp_path / "continued"
+    command = [inputs["flash_python"], "-B", str(root / "tools/run_wuji_multiref_flashsac.py"), "train",
+               "--out", str(output), "--steps", str(steps + worlds), "--checkpoint-every", str(worlds),
+               "--evaluation-adaptation", "--resume-state", str(checkpoints / f"state_{steps}.safetensors"),
+               "--resume-replay", str(checkpoints / f"replay_{steps}.safetensors")]
+    for flag in ("--upstream", "--assets", "--worlds-per-reference", "--device", "--parquet",
+                 "--curriculum-horizon-steps"):
+        command.extend([flag, recorded[recorded.index(flag) + 1]])
+    for index, flag in enumerate(recorded):
+        if flag == "--override":
+            command.extend([flag, recorded[index + 1]])
+    env = dict(os.environ, PYTHONPATH=str(root / "src"), V2D_ASSETS_DIR=str(assets))
+    completed = subprocess.run(command, env=env, capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    initial = read(output / "initial_learner.json")
+    result = read(output / "result.json")
+    assert initial["native_steps"] == steps
+    assert result["learner_steps"] == steps + worlds
+    assert result["per_reference_collected_steps_this_process"] == worlds
+    assert result["native_sac_critic_updates"] > initial["critic_schedule"]
 
 
 def test_sac_replay_uses_pre_reset_terminal_observation(inputs):
@@ -250,18 +362,21 @@ def test_sac_updates_and_reloads_policy_with_replay_evidence(inputs, tmp_path):
     assert metrics["max_qpos_delta"] == metrics["max_qvel_delta"] == 0
 
 
-def test_sac_resume_preserves_warmup_and_wrapped_replay(inputs, tmp_path):
+@pytest.mark.parametrize("imagination", [False, True])
+def test_sac_resume_preserves_warmup_and_wrapped_replay(inputs, tmp_path, imagination):
     require_rsl6()
     import torch
 
     def run(tag, iterations, previous=None):
         config = tmp_path / f"{tag}.toml"
-        config.write_text(
+        recipe = (
             f"worlds=2\nsteps_per_world=3\niterations={iterations}\nhidden_dims=[16,16]\n"
             "warmup_transitions=8\nbatch_size=4\nupdates_per_iteration=2\nreplay_capacity=14\n"
-            "[task]\nrandom_start_fraction=1.0\nmax_object_error_m=0.01\n",
-            encoding="utf-8",
+            "[task]\nrandom_start_fraction=1.0\nmax_object_error_m=0.01\n"
         )
+        if imagination:
+            recipe += "[imagination]\nhistory=3\nfit_horizon=2\nhorizon=2\nbatch=4\nwidth=8\nevery=1\nmodel_warmup=1\n"
+        config.write_text(recipe, encoding="utf-8")
         out = tmp_path / tag
         args = ("--resume", previous) if previous else ()
         cli("train-sac", "--reference", inputs["ppo_reference"], "--config", config,
@@ -281,4 +396,118 @@ def test_sac_resume_preserves_warmup_and_wrapped_replay(inputs, tmp_path):
         if "schema" in a:
             assert a.pop("schema") == b.pop("schema")
         torch.testing.assert_close(a, b, rtol=0, atol=0)
-    assert read(resumed / "run.json")["environment_steps"] == 30
+    receipt = read(resumed / "run.json")
+    assert receipt["environment_steps"] == 30
+    if imagination:
+        assert receipt["imagination"]["model_updates"] == 13
+        assert receipt["imagination"]["actor_updates"] > 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Numerical comparison uses the frozen JAX environment")
+def test_world_model_math_matches_frozen_flash_implementation(inputs, tmp_path):
+    torch = pytest.importorskip("torch")
+    from supermimic_research.learning.torch_imagination import ObservationDynamics
+
+    torch.manual_seed(481)
+    model = ObservationDynamics(3, 2, 8)
+    obs, successor, act, reward = torch.randn(5, 3), torch.randn(5, 3), torch.randn(5, 2), torch.randn(5)
+    term = torch.tensor([False, True, False, False, True])
+    trunc = torch.tensor([False, False, False, True, False])
+    model.calibrate(obs[None], successor[None], reward[None])
+    snapshot = dict(obs=obs, successor=successor, action=act, reward=reward, term=term, trunc=trunc)
+    snapshot.update({key: getattr(model, key) for key in (
+        "state_center", "state_scale", "output_center", "output_scale",
+    )})
+    # Flax constructs the outer residual Dense before the inner Dense in the nested expression.
+    for i, layer in enumerate((model.input, model.residual[3], model.residual[1], model.output, model.stop)):
+        snapshot[f"Dense_{i}.kernel"] = layer.weight.T
+        snapshot[f"Dense_{i}.bias"] = layer.bias
+    snapshot["LayerNorm_0.scale"] = model.residual[0].weight
+    snapshot["LayerNorm_0.bias"] = model.residual[0].bias
+    packet = tmp_path / "weights.npz"
+    np.savez(packet, **{k: v.detach().numpy() for k, v in snapshot.items()})
+    from_jax = tmp_path / "jax.npz"
+    script = """
+import sys
+import jax
+import jax.numpy as jnp
+import numpy as np
+from supermimic_research.learning.flash_imagination import Dynamics, NativeSteps, Scales, predictions, training_loss
+
+source = np.load(sys.argv[1])
+params = {}
+for name in source.files:
+    if "." in name:
+        layer, field = name.split(".")
+        params.setdefault(layer, {})[field] = jnp.asarray(source[name])
+scales = Scales(*(jnp.asarray(source[k]) for k in ("state_center", "state_scale", "output_center", "output_scale")))
+model = Dynamics(4, width=8)
+obs, action, successor = (jnp.asarray(source[k]) for k in ("obs", "action", "successor"))
+context = jnp.empty((len(obs), 0), dtype=jnp.float32)
+batch = NativeSteps(obs, context, action, successor, context, source["reward"][:, None], source["term"], source["trunc"])
+state, reward, stop = predictions(model, params, scales, obs, action)
+loss, _ = training_loss(model, params, scales, batch)
+gradient = jax.grad(lambda a: sum(v.sum() for v in predictions(model, params, scales, obs, a)))(action)
+np.savez(sys.argv[2], state=state, reward=reward[:, 0], stop=stop, loss=loss, gradient=gradient)
+"""
+    env = dict(os.environ, PYTHONPATH=str(Path(inputs["legacy_root"]) / "src"),
+               JAX_PLATFORMS="cpu", OPENBLAS_NUM_THREADS="1")
+    result = subprocess.run([inputs["flash_python"], "-B", "-c", script, str(packet), str(from_jax)],
+                            env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    action = act.requires_grad_()
+    state, predicted_reward, stop = model(obs, action)
+    gradient, = torch.autograd.grad(state.sum() + predicted_reward.sum() + stop.sum(), action)
+    loss = model.sequence_loss(obs[None], act[None], successor[None], reward[None], term[None], (term | trunc)[None])
+    with np.load(from_jax) as expected:
+        for name, value in (("state", state), ("reward", predicted_reward), ("stop", stop),
+                            ("loss", loss), ("gradient", gradient)):
+            np.testing.assert_allclose(value.detach().numpy(), expected[name], rtol=3e-6, atol=1e-6, err_msg=name)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Frozen phase-2 receipts record WSL paths")
+def test_phase2_frozen_model_exports_and_endpoint_audit_match(inputs, tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    artifacts = Path(inputs["legacy_root"])
+    study = artifacts / "runs/phase2_final_comparison_v1"
+    checkpoints = sorted((artifacts / "runs/phase2_local_fit_contact6_v1").glob("priv0_w512_seed*.pt"))
+    assert len(checkpoints) == 3
+    branch_rollouts = artifacts / "runs/phase2_branches_fresh_offline_contact6_v1"
+    summaries, model_outputs = [], []
+    for index, code in enumerate((artifacts, root)):
+        env = dict(os.environ, PYTHONPATH=str(code / "src"), OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="2")
+        summary = tmp_path / f"summary-{index}.json"
+        model_output = tmp_path / f"models-{index}"
+        invocations = (
+            ["summarize_phase2_final.py", study, summary,
+             *(["--artifact-root", artifacts] if index else [])],
+            ["phase2_rollout_model.py", model_output, branch_rollouts, *checkpoints],
+        )
+        for tool, *args in invocations:
+            proc = subprocess.run([sys.executable, "-B", str(code / "tools" / tool), *map(str, args)],
+                                  env=env, capture_output=True, text=True)
+            assert proc.returncode == 0, proc.stdout + proc.stderr
+        summaries.append(read(summary))
+        model_outputs.append(model_output)
+    assert summaries[0] == summaries[1]
+    for checkpoint in checkpoints:
+        with np.load(model_outputs[0] / f"{checkpoint.stem}.npz") as a, np.load(
+            model_outputs[1] / f"{checkpoint.stem}.npz"
+        ) as b:
+            assert a.files == b.files
+            for key in a.files:
+                np.testing.assert_array_equal(a[key], b[key], err_msg=f"{checkpoint.stem}/{key}")
+
+
+@pytest.mark.skipif(os.environ.get("EGO2HAND_GPU_REGRESSION") != "1", reason="Opt-in asserts CUDA task gates")
+def test_gpu_warp_carton_feedback_behavior(inputs, tmp_path):
+    torch = pytest.importorskip("torch")
+    assert torch.cuda.is_available(), "EGO2HAND_GPU_REGRESSION requires a CUDA device"
+    recipe = tmp_path / "gpu-carton.toml"
+    recipe.write_text("[task]\nnconmax=512\nnjmax=1536\n", encoding="utf-8")
+    cli("infer", "--zero", "--config", recipe, "--reference", inputs["carton_reference"],
+        "--device", "cuda:0", "--out", tmp_path / "live")
+    result = carton_score(inputs, tmp_path / "live", tmp_path / "live.json", live=True)
+    assert result["passed_physical_gates"]
+    assert result["metrics"]["supported_airborne_intervals"] == 51
+    assert not result["passed_numeric_development_gates"]

@@ -53,7 +53,7 @@ def audit_result(path, binding, source, frame_ids, obj0, stage, *, require_force
         evaluation_s=r["seconds"],repeat_state_error=r["repeat_state_max_error"],result=file_pin(path))
 
 
-def summarize(d):
+def summarize(d, *, artifact_root=ROOT):
     status=read(d/"batch_status.json")
     assert status["completed"] and not status["unresolved_training_streams"]
     jobs=read(checked(status["ledger"]))
@@ -61,10 +61,10 @@ def summarize(d):
     plan=read(checked(freeze["protocol"]))
     for pin in [freeze["local"],freeze["stages"],freeze["quality"],*freeze["models"]]:
         checked(pin)
-    historical=read(ROOT/"runs/wuji_heldout_final_comparison_v1/cost_and_exposure.json")["methods"]["recovery_shared_mf"]
+    historical=read(artifact_root/"runs/wuji_heldout_final_comparison_v1/cost_and_exposure.json")["methods"]["recovery_shared_mf"]
     training_cost=historical["pretraining_card_s"]
     assert training_cost[0]==training_cost[1]
-    wm_jobs=read(ROOT/"runs/phase2_contact6_batch_v1/jobs.json")
+    wm_jobs=read(artifact_root/"runs/phase2_contact6_batch_v1/jobs.json")
     assert len(wm_jobs)==9 and all(j["status"]=="finished" and j["exit_code"]==0 for j in wm_jobs)
     model_cost=sum(j["wall_seconds"] for j in wm_jobs)
     model_fit_subset=sum(j["wall_seconds"] for j in wm_jobs if j["job"] in ("collect_s1","collect_s3","fit"))
@@ -159,5 +159,7 @@ if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("study",type=Path)
     p.add_argument("output",type=Path)
+    p.add_argument("--artifact-root",type=Path,default=ROOT,
+                   help="Checkout or archive containing the frozen historical runs")
     a=p.parse_args()
-    write_json(a.output,summarize(a.study.resolve()))
+    write_json(a.output,summarize(a.study.resolve(),artifact_root=a.artifact_root.resolve()))

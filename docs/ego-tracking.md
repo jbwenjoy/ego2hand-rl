@@ -53,3 +53,5 @@ ego2hand score "$WORK/ppo-replay" --reference "$REF" \
 新 PPO 用未经轨迹修正的纸盒运动学参考训练了 **139,520 个环境步**，在 RTX 5090 上进程内耗时 **261 秒**。CPU Warp 上，零残差和 PPO 都因物体跟踪超限止于 **52/140 个区间**，未抬起纸盒。位置 RMS 按各自已执行前缀为 **66.27 / 64.45 mm**，姿态 RMS 为 **6.03° / 5.12°**。两次推理的实际控制都通过 CPU Warp 独立逐值复算，严格任务评分均未通过。这是一条开发示范和一个种子的结果。
 
 继续迁移的同输入对照、G2 回放和测试入口见[后端迁移回归](backend-migration-regressions.md)。
+
+同一仿真任务也可用 RSL-RL 6.0.0 的 `train-sac`。`configs/ego_tracking_sac.toml` 与 `configs/ego_tracking_sac_imagination.toml` 分别用于 SAC 和带世界模型的 SAC。两者使用相同的 `infer`、`replay`、`score` 入口，独立依赖和续训方法见[后端迁移回归](backend-migration-regressions.md#sac-对照入口)。
