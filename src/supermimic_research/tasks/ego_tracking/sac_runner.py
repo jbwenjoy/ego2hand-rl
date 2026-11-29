@@ -13,6 +13,7 @@ import torch
 from tensordict import TensorDict
 
 from supermimic_research.artifacts import verify_file_pin
+from supermimic_research.learning.torch_imagination import ImaginationCfg
 from supermimic_research.strict_json import write_json
 
 from .env import TrackingEnv
@@ -37,6 +38,7 @@ class SacCfg(RolloutCfg):
     warmup_transitions: int = 1024
     return_steps: int = 3
     replay_capacity: int = 131_072
+    imagination: ImaginationCfg | None = None
 
     def __post_init__(self):
         super().__post_init__()
@@ -53,6 +55,10 @@ class SacCfg(RolloutCfg):
             self.return_steps * self.worlds, self.warmup_transitions,
         ):
             raise ValueError("Replay cannot hold the warmup and n-step horizon at this batch size")
+        if isinstance(self.imagination, dict):
+            object.__setattr__(self, "imagination", ImaginationCfg(**self.imagination))
+        if self.imagination and self.imagination.history > self.replay_capacity // self.worlds:
+            raise ValueError("Replay cannot hold the world-model history")
 
 
 def load_sac_cfg(path: Path) -> SacCfg:
@@ -80,6 +86,11 @@ def sac_runner(env: TrackingEnv, cfg: SacCfg, folder: Path | None, device: str):
             num_warmup_transitions=cfg.warmup_transitions, replay_buffer_capacity=cfg.replay_capacity,
         ),
     )
+    if cfg.imagination:
+        config["algorithm"].update(
+            class_name="supermimic_research.tasks.ego_tracking.imagined_sac:ImaginedSAC",
+            imagination=asdict(cfg.imagination), observation_dim=env.get_observations()["policy"].shape[-1],
+        )
     return OffPolicyRunner(env, config, log_dir=str(folder) if folder else None, device=device)
 
 
@@ -233,5 +244,7 @@ def train_sac(
         model=member_pin(output / "model.pt"), replay=member_pin(output / "replay.pt"), elapsed_s=end - start,
         continuation=member_pin(output / "continuation.pt"), resumed_from=str(resume.resolve()) if resume else None,
     )
+    if cfg.imagination:
+        report["imagination"] = runner.alg.imagination_metrics()
     write_json(output / "run.json", report)
     return report
