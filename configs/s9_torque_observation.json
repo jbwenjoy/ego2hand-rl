@@ -1,0 +1,17 @@
+{
+  "reference": "runs/s9_sdk_training_pair_v1/plan.json",
+  "arms": {"torque":170,"contact":276,"contact_torque":296},
+  "reference_source": "HO-Cap subject_9 G07_2, Wuji SDK default wrist registration",
+  "hand_physics": "supermimic_research.runtime.phase2_contact.Hand12Carton6Config",
+  "period": 83712,
+  "end": 920832,
+  "curriculum_horizon": 418560,
+  "worlds": 192,
+  "seed": 42,
+  "reset_seed": 43,
+  "design": "Fresh random SAC learner per arm, equal seed and network hyperparameters. The observation and first-layer dimensions vary; critic sees the same respective observation plus unchanged privileged context. All arms start a fresh process at the first scheduled checkpoint. All use the same reward/contact tracker even with contact channels removed.",
+  "observation": "Average signed qfrc_actuator from the previous 40 substeps for each finger hinge, in named order divided by its Wuji effort limit. Preserve terminal torque before auto-reset, zero new episodes. Final XYZ channels remain the object extents.",
+  "grasp": "First scored checkpoint with at least six consecutive source-air intervals with hand load >=0.1 bodyweight, table load <0.05 bodyweight and object height >= half the source peak. At full target budgets compare strict gates and release.",
+  "slip": "Impulse-weighted RMS tangential speed at hand-object contacts above 0.01 N. Report whole observed prefix and observed source-air intervals; null means no loaded samples.",
+  "stopping": "Formal comparison uses equal fixed budgets. At the final budget also apply the prior S9 windowed loss-trend rule; report unfinished convergence separately."
+}

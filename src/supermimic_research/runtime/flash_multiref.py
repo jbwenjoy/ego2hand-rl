@@ -117,7 +117,28 @@ class MultiReferenceEnv:
                               terminal_observation=self._augment(joined.terminal_observation))
 
 
-def run_shared_training(env, training, *, transition_hook=None, initializer=None, **runner_kwargs):
+def recollect_native_batch(env, learner, transition, initial_action):
+    """Drop all pending n-step starts and collect one new vector after a full native reset."""
+    from flash_chord.training.flash_sac.replay import _flush_pending
+    observation=jax.device_put(env.reset(),learner.observation.device)
+    context=jax.device_put(env.initial_critic_context,learner.critic_context.device)
+    # An explicit joint-state reset leaves MuJoCo's previous constraint acceleration
+    # in the solver. The rejected world's NaNs otherwise survive into its first fresh step.
+    for shard in env.shards:
+        shard.env.solver.mjw_data.qacc_warmstart.zero_()
+    learner=learner.replace(replay=_flush_pending(learner.replay),observation=observation,critic_context=context)
+    action,exploration,key=initial_action(learner.actor.params,learner.actor.batch_stats,learner.replay.size,
+                                        observation,learner.exploration,learner.key)
+    step=env.step(action)
+    progress,diagnostics=env.transition_logging_inputs()
+    tr=transition.replace(action=action,objective_terms=step.objective_terms,terminated=step.terminated,
+                          truncated=step.truncated,episode_reference_progress=progress,termination_diagnostics=diagnostics,
+                          next_observation=step.terminal_observation,next_critic_context=step.terminal_critic_context,
+                          post_reset_observation=step.observation,post_reset_critic_context=step.critic_context)
+    return learner.replace(exploration=exploration,key=key),tr
+
+
+def run_shared_training(env, training, *, transition_hook=None, initializer=None, max_rejected_collections=0, **runner_kwargs):
     """Run the unmodified FlashSAC collector; optionally extend the post-compile transition call.
 
     The optional callable receives (native_consume, learner, transition, *runtime_args)
@@ -130,6 +151,13 @@ def run_shared_training(env, training, *, transition_hook=None, initializer=None
     from contextlib import ExitStack
     from unittest.mock import patch
     from flash_chord.training.flash_sac import runner
+    from .flash_transition_guard import RejectedTransition
+    from supermimic_research.strict_json import write_json
+
+    if max_rejected_collections:
+        if transition_hook is None or transition_hook.aux is not None or transition_hook.guard.on_failure is None:
+            raise ValueError("Recollection requires native-only training with full incident capture")
+        transition_hook.guard.number_incidents=True
 
     if transition_hook is None and initializer is None:
         return runner.run_training(env, training, **runner_kwargs)
@@ -143,7 +171,19 @@ def run_shared_training(env, training, *, transition_hook=None, initializer=None
     def with_hook(*args, **kwargs):
         kernels = compile_native(*args, **kwargs)
         def consume(learner, transition, *runtime_args):
-            return transition_hook(kernels.consume_transition, learner, transition, *runtime_args)
+            try:
+                return transition_hook(kernels.consume_transition, learner, transition, *runtime_args)
+            except RejectedTransition as exc:
+                if not exc.recoverable or transition_hook.guard.incident_count>max_rejected_collections:
+                    raise
+                pending=int(learner.replay.pending.size)
+                clean,replacement=recollect_native_batch(env,learner,transition,kernels.initial_action)
+                # A second rejection here propagates. Never feed either invalid batch to the learner.
+                result=transition_hook(kernels.consume_transition,clean,replacement,*runtime_args)
+                write_json(exc.evidence/"recollection.json",dict(discarded_world_steps=env.world_count,
+                           discarded_pending_world_starts=pending*env.world_count,full_reset=True,
+                           replacement_validated=True,accepted_steps_after=int(result[0].environment_steps)))
+                return result
         return replace(kernels, consume_transition=consume)
 
     with ExitStack() as stack:
@@ -160,7 +200,7 @@ def build_native_shard(cfg, parquet, *, worlds, capture, seed_offset=0):
     from flash_chord.embodiments.base import Embodiment
     from flash_chord.envs.rl import RLEnv, RLEnvConfig
     from flash_chord.scene.collision import CollisionPolicy
-    from flash_chord.scene.setup import setup_scene
+    from .flash_work_support import setup_scene
 
     config = instantiate_typed(cfg.env,RLEnvConfig)
     # Independent pseudorandom streams keep seeded initial frames from tracking
@@ -176,7 +216,12 @@ def build_native_shard(cfg, parquet, *, worlds, capture, seed_offset=0):
                         object_free_joint_damping=cfg.scene.object_free_joint_damping,
                         source_frame_playback=cfg.task.source_frame_playback,
                         motion_start_frame=cfg.task.motion_start_frame,motion_end_frame=cfg.task.motion_end_frame)
+    from .flash_relations import orient_exported_table, bind_wuji_observation
+    orient_exported_table(setup,parquet)
     env = RLEnv(setup.scene,setup.reference,config=config)
+    from .phase2_contact import apply_contact_profile
+    apply_contact_profile(env)
+    bind_wuji_observation(env,parquet)
     env.reset()
     if capture:
         env.capture_step()

@@ -1,0 +1,11 @@
+{
+  "start": 418560,
+  "chunk": 251136,
+  "checkpoint_interval": 83712,
+  "mean_window": 41856,
+  "loss_absolute_range": {"actor": 0.05, "critic": 0.10, "temperature": 0.002},
+  "loss_relative_range": 0.05,
+  "physical_coverage_range": 0.10,
+  "air_support_range": 0.10,
+  "description": "Preserve curriculum/optimizer schedules and replay. Within each nonoverlapping 125568-step period compare three consecutive mean losses; their range must be below max(absolute tolerance, 5% of mean absolute level) for all three losses. Require both periods in the chunk to pass, plus stable close-loop metrics across its three probes (same grasp, release and strict status, coverage and source-air support fractions within 0.10). Stop each arm individually when these tests pass. Stable low task performance is a performance plateau, not success. An invalid checkpoint ends that lineage as a numerical failure. A storage or execution interruption is reported separately from convergence."
+}

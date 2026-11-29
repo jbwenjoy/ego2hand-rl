@@ -1,0 +1,16 @@
+{
+  "source_tip_distance_max_m": 0.025,
+  "wrist_object_error_min_m": 0.040,
+  "entry_max_hand_vertical_bw": 0.10,
+  "entry_min_table_vertical_bw": 0.50,
+  "entry_consecutive": 2,
+  "exit_min_hand_vertical_bw": 0.70,
+  "exit_max_abs_table_vertical_bw": 0.10,
+  "exit_modes": {
+    "early": {"min_lift_m": 0.010, "consecutive": 3},
+    "raised": {"min_lift_m": 0.060, "consecutive": 6}
+  },
+  "fixed_at": 12,
+  "fixed_duration": 48,
+  "scope": "Single intervention. Entry based on this reference's present human tip-to-scan distance, actual vs reference object-relative wrist displacement and previous complete interval of vertical load. Exit based on present height and consecutive previous loaded intervals. Calibrated on the seen S9 failure, then frozen for both shared checkpoints. No future simulated state, expert action or absolute frame as a trigger."
+}

@@ -47,7 +47,29 @@ def run(args):
     model=mujoco.MjModel.from_binary_path(str(mjb))
     tip_targets=hand[:,control.TIPS].copy()
     ik0=time.perf_counter()
-    fingers,iktips,nfev=control.solve_kinematics(model,wrist,hand,tip_targets)
+    sdk_source=None
+    if not getattr(args,"local_ik",False):
+        from supermimic_research.ego import wuji_sdk_retarget as sdk
+        if getattr(args,"sdk_angles",None):
+            manifest_path=args.sdk_angles.with_name("sdk.json")
+            manifest=json.loads(manifest_path.read_bytes())
+            row=manifest["source_files"][args.sdk_angles.stem]
+            if (row["source"]["sha256"]!=receipt["source_poses"]["sha256"] or
+                    row["angles"]["sha256"]!=file_pin(args.sdk_angles)["sha256"]):
+                raise ValueError("SDK angles differ from the registered source or output")
+            with np.load(args.sdk_angles,allow_pickle=False) as saved:
+                np.testing.assert_array_equal(saved["frames"],frames)
+                raw=saved["finger_q"]
+            sdk_source=dict(version=manifest["distribution"],receipt=file_pin(manifest_path),angles=file_pin(args.sdk_angles))
+        else:
+            from importlib.metadata import version
+            raw=sdk.right_hand_angles(hand)
+            sdk_source=dict(version=version("wuji-sdk"))
+        fingers,iktips,clips=sdk.apply_hand2_reference(model,wrist,raw)
+        sdk_source.update(clipped_entries=clips,adapter=file_pin(sdk.__file__))
+        nfev=None
+    else:
+        fingers,iktips,nfev=control.solve_kinematics(model,wrist,hand,tip_targets)
     ik_elapsed=time.perf_counter()-ik0
     integ0=time.perf_counter()
     trace=control.replay(model,wrist,fingers,times,limits)
@@ -55,8 +77,10 @@ def run(args):
     replay_error=control.audit_commands(mujoco.MjModel.from_binary_path(str(mjb)),trace)
     trace.update(world_from_carton_source=obj, source_right_hand21=hand,target_wrist=wrist,
                  target_finger_q=fingers, ik_tips=iktips, ik_tip_targets=tip_targets,
-                 ik_nfev=nfev,source_nominal_time_s=times,source_frame_ids=frames,
+                 source_nominal_time_s=times,source_frame_ids=frames,
                  source_sequence_nominal_time_s=frames/args.fps)
+    if nfev is not None:
+        trace["ik_nfev"]=nfev
     trace_path=out/'trace.npz'
     np.savez_compressed(trace_path,**trace)
     pred=trace['world_from_carton_sim']
@@ -92,6 +116,8 @@ def run(args):
                 peak_wrist_applied_torque_Nm=float(trace['wrist_torque_max_Nm'].max()),
                 external_object_wrench_or_reset_after_initialization=False,independent_substep_action_replay_max_state_error=replay_error,
                 source_fidelity_qualified=False)
+    if sdk_source:
+        result.update(ik="Existing registered wrist plus Wuji SDK HandModel.WujiHand2 right-hand finger reference",sdk=sdk_source)
     write_json(out/'report.json',result)
     print(json.dumps({k:v for k,v in result.items() if isinstance(v,(float,int))},indent=2))
 
@@ -99,6 +125,10 @@ def run(args):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source',type=Path,required=True);p.add_argument('--out',type=Path,required=True)
+    selector=p.add_mutually_exclusive_group()
+    selector.add_argument('--wuji-sdk',action='store_true',help='Use the official SDK for finger retargeting (default)')
+    selector.add_argument('--local-ik',action='store_true',help='Reproduce the historical fingertip least-squares reference')
+    selector.add_argument('--sdk-angles',type=Path,help='Use a pinned offline SDK export with its adjacent sdk.json')
     p.add_argument('--fps',type=float,default=30);p.add_argument('--substeps',type=int,default=None,
                    help='Physics steps per frame. Defaults to enough steps for dt at most 1/1200 s.')
     p.add_argument('--mass',type=float,default=.15);p.add_argument('--mu',type=float,default=.7)

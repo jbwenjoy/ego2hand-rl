@@ -46,12 +46,12 @@ def box_mask_in_scan_outline(mesh_vertices, camera_pose, intrinsics, mask):
     return np.count_nonzero(np.asarray(canvas) & mask)
 
 
-def stage(dataset, sequence, object_id, first, last, output):
+def stage(dataset, sequence, object_id, first, last, output, expected_task=1):
     seq = dataset / sequence
     meta_path = seq / "meta.yaml"
     meta = yaml.safe_load(meta_path.read_text())
-    if meta["task_id"] != 1 or meta["mano_sides"] != ["right"] or not (0 <= first < last < meta["num_frames"]):
-        raise ValueError("Expected a right-hand pick-and-place reference with valid frame bounds")
+    if meta["task_id"] != expected_task or meta["mano_sides"] != ["right"] or not (0 <= first < last < meta["num_frames"]):
+        raise ValueError(f"Expected a right-hand task {expected_task} reference with valid frame bounds")
     obj_idx = meta["object_ids"].index(object_id)
     pv = meta["hololens"]["serial"]
     frames = np.arange(first, last + 1)
@@ -76,7 +76,16 @@ def stage(dataset, sequence, object_id, first, last, output):
             image.load()
             assert image.size == (meta["hololens"]["pv_width"], meta["hololens"]["pv_height"])
         with np.load(label, allow_pickle=False) as anno:
-            assert list(anno["obj_class_names"]) == [*meta["object_ids"], "RIGHT_HAND"]
+            names=[*meta["object_ids"], "RIGHT_HAND"]
+            declared=list(anno["obj_class_names"])
+            if declared!=names:
+                # The visible class list may omit an occluded distractor. Pose
+                # slots and mask values still use the complete scene ordering.
+                visible=np.unique(anno["seg_mask"])
+                ids=visible[visible!=0].astype(int)
+                if (np.any(ids<1) or np.any(ids>len(names)) or
+                    declared!=[names[i-1] for i in ids] or object_id not in declared or "RIGHT_HAND" not in declared):
+                    raise ValueError(f"Class identities disagree with the source mask at frame {i}")
             points = anno["hand_joints_3d"][0]
             assert (points[:, 2] > 0).all() and points.shape == (21, 3)
             hand.append(points @ world_cam[:3, :3].T + world_cam[:3, 3])

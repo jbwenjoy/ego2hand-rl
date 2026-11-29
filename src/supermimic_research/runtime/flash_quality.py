@@ -122,12 +122,12 @@ def world_tips(body_poses, hand):
     return np.stack(points,axis=1)
 
 
-def repeat_control_trajectory(fresh_env, original, original_stop, source_frame_count):
+def repeat_control_trajectory(fresh_env, original, original_stop, source_frame_count, *, recorder_factory=SolverRecorder):
     """Re-execute identical low-level commands from a new explicit source reset."""
     env=fresh_env()
     if env.config.auto_reset or np.any(env.object_control_scale.numpy()) or int(env.timestep.numpy()[0])!=0:
         raise ValueError("Physical repeat requires an unassisted, non-resetting frame-zero environment")
-    recorder=SolverRecorder(env)
+    recorder=recorder_factory(env)
     for k in STATES:
         if not np.array_equal(recorder.initial_state[k],original[k][0]):
             raise ValueError(f"Fresh scene did not reconstruct identical initial {k}")

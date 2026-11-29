@@ -15,7 +15,7 @@ from flash_chord.data.loader import load_reference
 from flash_chord.data.motion_v1 import MotionV1Reference
 from flash_chord.objectives.wrench import compute_reference_supports
 from flash_chord.scene.objects import spawn_objects
-from flash_chord.scene.support import add_support_surfaces
+from supermimic_research.runtime.flash_work_support import load_support
 
 
 def pin(path):
@@ -25,13 +25,13 @@ def pin(path):
 
 def to_row(export, values):
     oid = export["object_id"]
-    row = dict(schema_version="motion_v1", motion_kind="single_robot", source_dataset="hocap",
+    row = dict(schema_version="motion_v1", motion_kind="single_robot", source_dataset=export.get("source_dataset","hocap"),
                sequence_id=export["sequence"], robot_name=export["robot_name"], coord_frame="world",
                raw_motion_file=f'{export["original_sequence"]} frames {export["frame_range"]}',
                fps=export["source_fps"], hand_sides=["right"], object_name=oid, object_body_names=[oid],
                object_mesh_paths=[export["object_mesh"]], object_urdf_paths=[export["object_urdf"]],
                object_mesh_radius=[export["mesh_radius_m"]], object_articulation=[],
-               source_frames=values["frames"].tolist(), source_attribution="Wang et al., HO-Cap, CC BY 4.0")
+               source_frames=values["frames"].tolist(), source_attribution=export.get("source_attribution","Wang et al., HO-Cap, CC BY 4.0"))
     for field in ("robot_joint_names","robot_joint_positions","robot_root_position","robot_root_wxyz",
                   "ee_link_names","ee_pose_w","object_body_position","object_body_wxyz"):
         row[field] = values[field].tolist()
@@ -84,8 +84,9 @@ def materialize(manifest):
     spec, = ref.object_assets()
     visual = Path(registry.resolve_asset_path(ref.object_mesh_paths()[0],reference_path=parquet))
     urdf = Path(spec.urdf_path)
-    for p in (visual, urdf.parent/"collision.obj",urdf):
-        match = next(v for v in export["asset_pins"] if v["path"].replace("\\","/").endswith("/"+p.name))
+    for match in export["asset_pins"]:
+        name=match["path"].replace("\\","/").rsplit("/",1)[-1]
+        p=visual if name==visual.name else urdf.parent/name
         assert p.is_file() and pin(p)["sha256"] == match["sha256"]
     support = registry.support_usda_for_reference(ref)
     assert support.is_file() and pin(support)["sha256"] == export["support"]["sha256"]
@@ -97,8 +98,8 @@ def materialize(manifest):
     np.testing.assert_allclose(np.array(builder.body_com[body]),phy["com_body_m"],rtol=1e-6,atol=1e-8)
     tensor = np.asarray(builder.body_inertia[body]).reshape(3,3)
     np.testing.assert_allclose(tensor,phy["inertia_body_kg_m2"],rtol=1e-4,atol=2e-8)
-    support_binding = add_support_surfaces(builder,support)
-    assert len(support_binding.shapes)==1
+    support_binding = load_support(builder,support,phy)
+    assert len(support_binding.shapes)==1+len(phy.get("work_support_names",[]))
     official_cws = compute_reference_supports(ref, sides=("right",), device="cpu")
     assert official_cws.shape == (ref.num_frames,1,1,512) and np.isfinite(official_cws).all()
     active = values["hand_contact_active"].astype(bool)
@@ -112,7 +113,9 @@ def materialize(manifest):
                 verified_object=pin(urdf), verified_support=pin(support), newton_mass_kg=float(builder.body_mass[body]),
                 newton_com_m=np.array(builder.body_com[body]).tolist(), newton_inertia_kg_m2=tensor.tolist(),
                 official_cws=pin(cws_path), source_proxy_active_frames=int(active.sum()),
-                direct_target_scope="The right palm root and 25 right-hand frames are kinematic FK of direct IK only.",
+                direct_target_scope=("The right palm root and 25 right-hand frames are FK of the registered wrist and offline Wuji SDK finger reference."
+                                     if export.get("finger_retargeter")=="wuji_sdk" else
+                                     "The right palm root and 25 right-hand frames are kinematic FK of direct IK only."),
                 native_parity_scope="Verifies object and support import plus raw reference. Full robot/contact solver equivalence requires a separate rollout.")
 
 

@@ -9,6 +9,7 @@ import jax
 import numpy as np
 
 from flash_chord.training.checkpoint import read_checkpoint_metadata
+from .flash_transition_guard import ProducerTransitionGuard
 
 
 def file_hash(path):
@@ -112,6 +113,7 @@ class SharedRunHook:
         self.out=out
         self.fingerprint=fingerprint
         self.worlds=worlds
+        self.guard=ProducerTransitionGuard(out,worlds,fingerprint)
         self.max_aux_bytes=max_aux_bytes
         self.resume=None
         self.first=True
@@ -133,6 +135,7 @@ class SharedRunHook:
                 self.resume=file,steps
 
     def __call__(self,consume,learner,tr,*runtime_args):
+        self.guard.check(learner,tr,runtime_args[0],runtime_args[1])
         if self.first:
             self.first=False
             steps=int(jax.device_get(learner.environment_steps))

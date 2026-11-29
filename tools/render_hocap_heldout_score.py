@@ -1,6 +1,7 @@
 """Render the recorded robot and free object alongside the synchronized HoloLens frames on CPU."""
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 import io
 import json
@@ -47,12 +48,22 @@ def render(job, bundle, out):
     mesh = trimesh.load_mesh(verify(source_dir / "carton_collision.obj", source["geometry"]["hull"]["sha256"]), process=False)
     reservation = verify(bundle.parent / "reservation.json", source["source_reservation"]["sha256"])
     verify(bundle, read(reservation)["source_bundle"]["sha256"])
+    record=dict(subject=ledger["subject"],method=ledger["method"],steps=ledger["steps"],status=score["status"],
+                source_sha256=score["identity"]["raw_source_report_sha256"],score=ledger["receipt"],trace_sha256=actor["trace_sha256"])
+    return render_recorded(study,bundle,out,source_path,source,source_data,model_path,mesh,trace,record)
+
+
+def render_recorded(study,bundle,out,source_path,source,source_data,model_path,mesh,trace,record,
+                    *, phase2_result=None, title_label="Wuji 手物理回放"):
     with np.load(source_data, allow_pickle=False) as raw:
         frames, objects, cameras = (raw[k] for k in ("frames", "world_from_carton", "world_from_egocamera"))
     with np.load(trace, allow_pickle=False) as raw:
         joints, bodies = raw["joint_q"], raw["body_q"]
-        np.testing.assert_array_equal(raw["source_frames"], frames[:len(joints)])
-        np.testing.assert_array_equal(raw["raw_object_pose"], objects)
+        if phase2_result is None:
+            np.testing.assert_array_equal(raw["source_frames"], frames[:len(joints)])
+            np.testing.assert_array_equal(raw["raw_object_pose"], objects)
+        else:
+            assert len(joints)==phase2_result["executed"]+1 and len(frames)==phase2_result["source_intervals"]+1
     model = mujoco.MjModel.from_binary_path(str(model_path))
     mapping = read(study.parent / "hocap_subject1_learned_native_visual_v1/body_mapping.json")
     ids = np.flatnonzero(np.linalg.norm(bodies[0, :, :3] - objects[0, :3, 3], axis=1) < 2e-6)
@@ -69,6 +80,9 @@ def render(job, bundle, out):
     delta = np.linalg.norm(bodies[:,body,:3] - objects[:len(joints),:3,3], axis=1) * 1000
     angle = np.rad2deg((Rotation.from_quat(bodies[:,body,3:]).inv() *
                        Rotation.from_matrix(objects[:len(joints),:3,:3])).magnitude())
+    if phase2_result is not None:
+        np.testing.assert_allclose([np.sqrt(np.mean(delta**2)),np.sqrt(np.mean(angle**2))],
+            [phase2_result["metrics"]["prefix_position_rms_mm"],phase2_result["metrics"]["prefix_rotation_rms_deg"]],atol=1e-6)
     model.geom_rgba[model.geom_bodyid == model.body("carton").id] = [.12, .55, .87, 1.]
     model.vis.headlight.ambient[:] = .52
     model.vis.headlight.diffuse[:] = .78
@@ -77,15 +91,20 @@ def render(job, bundle, out):
     out.mkdir(parents=True, exist_ok=True)
     video = out / "ego_vs_policy.mp4"
     typeface = "/mnt/c/Windows/Fonts/msyh.ttc"
+    if not Path(typeface).exists():
+        typeface = "msyh.ttc"
     title, caption = ImageFont.truetype(typeface, 20), ImageFont.truetype(typeface, 17)
     max_position_m = max_rotation_deg = 0.
-    with ZipFile(bundle) as archive, mujoco.Renderer(model, height=HEIGHT, width=WIDTH) as renderer:
+    source_directory=Path(bundle).is_dir()
+    with (nullcontext() if source_directory else ZipFile(bundle)) as archive, mujoco.Renderer(model, height=HEIGHT, width=WIDTH) as renderer:
+        def source_bytes(name):
+            return (Path(bundle)/name).read_bytes() if source_directory else archive.read(name)
         gpu = GL.glGetString(GL.GL_RENDERER).decode()
-        if "llvmpipe" not in gpu.lower():
+        if phase2_result is None and "llvmpipe" not in gpu.lower():
             raise RuntimeError(f"A CPU renderer is required alongside the serial 5090 study: {gpu}")
         seq = source["sequence"]
-        serial = yaml.safe_load(archive.read(seq + "/meta.yaml"))["hololens"]["serial"]
-        lens = yaml.safe_load(archive.read(f"calibration/intrinsics/{serial}.yaml"))["color"]
+        serial = yaml.safe_load(source_bytes(seq + "/meta.yaml"))["hololens"]["serial"]
+        lens = yaml.safe_load(source_bytes(f"calibration/intrinsics/{serial}.yaml"))["color"]
         if lens["width"]*HEIGHT != lens["height"]*WIDTH:
             raise ValueError("Mismatched source and renderer aspect ratio")
         with imageio.get_writer(video, fps=30., codec="libx264", pixelformat="yuv420p", quality=8,
@@ -111,13 +130,13 @@ def render(job, bundle, out):
                 physical = Image.fromarray(renderer.render())
                 outline = source_outline(mesh.vertices, objects[i], cameras[i], lens)
                 ImageDraw.Draw(physical).line(outline, fill=GOLD, width=2)
-                rgb = Image.open(io.BytesIO(archive.read(f"{seq}/{serial}/color_{frame:06}.jpg"))).convert("RGB")
+                rgb = Image.open(io.BytesIO(source_bytes(f"{seq}/{serial}/color_{frame:06}.jpg"))).convert("RGB")
                 canvas = Image.new("RGB", (WIDTH*2, HEIGHT+98), "#14232c")
                 canvas.paste(rgb.resize((WIDTH,HEIGHT),Image.Resampling.LANCZOS),(0,36))
                 canvas.paste(physical,(WIDTH,36))
                 draw = ImageDraw.Draw(canvas)
                 draw.text((12,4), "HO-Cap 第一视角原片", font=title, fill=MEASURE)
-                draw.text((WIDTH+12,4), f"Wuji 手物理回放   ·   {ledger['steps']:,} 训练步", font=title, fill=MEASURE)
+                draw.text((WIDTH+12,4), f"{title_label}   ·   {record['steps']:,} 训练步", font=title, fill=MEASURE)
                 draw.text((12,HEIGHT+41), f"源帧 {frame} / {frames[-1]}     {(frame-frames[0])/30:.2f} 秒",
                           font=caption, fill=MEASURE)
                 draw.text((WIDTH+12,HEIGHT+41), f"物体位置误差 {delta[i]:.1f} mm     姿态误差 {angle[i]:.1f}°",
@@ -129,9 +148,7 @@ def render(job, bundle, out):
             raise ValueError("Encoded film changed the temporal alignment")
         worst = int(np.argmax(angle))
         Image.fromarray(decoder.get_data(worst)).save(out / "maximum_rotation_error.jpg", quality=93)
-    record = dict(subject=ledger["subject"], method=ledger["method"], steps=ledger["steps"], status=score["status"],
-                  source=source_path.as_posix(), source_sha256=score["identity"]["raw_source_report_sha256"],
-                  score=ledger["receipt"], trace_sha256=actor["trace_sha256"], original_frames=source["frames"],
+    record = dict(**record,source=source_path.as_posix(), original_frames=source["frames"],
                   encoded_frames=len(joints), fps=30, max_rotation_source_frame=int(frames[worst]),
                   max_rotation_error_deg=float(angle[worst]), max_render_body_origin_error_mm=max_position_m*1000,
                   max_render_body_angle_error_deg=max_rotation_deg, verified_body_count=len(native),

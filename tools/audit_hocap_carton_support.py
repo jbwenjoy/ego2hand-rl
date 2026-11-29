@@ -19,14 +19,19 @@ TOOLKIT = "https://github.com/IRVLUTD/HO-Cap/blob/576c63ebf3b84dfec8744ba0f02123
 ANNOTATION = "https://github.com/IRVLUTD/HO-Cap-Annotation/blob/f554ecdfdd1230f277a4dae443b104914caeb5a7"
 
 
-def backproject(depth_path, intrinsics, transform):
+def backproject(depth_path, intrinsics, transform, background=None):
     with Image.open(depth_path) as image:
         depth = np.asarray(image)
     v, u = np.mgrid[:depth.shape[0]:3, :depth.shape[1]:3]
     z = depth[v, u] / 1000.0
     x = (u - intrinsics["ppx"]) * z / intrinsics["fx"]
     y = (v - intrinsics["ppy"]) * z / intrinsics["fy"]
-    points = np.stack((x, y, z), axis=-1)[z > 0] @ transform[:3, :3].T + transform[:3, 3]
+    valid = z > 0
+    if background is not None:
+        if background.shape != depth.shape:
+            raise ValueError("Unaligned depth and segmentation")
+        valid &= background[v, u]
+    points = np.stack((x, y, z), axis=-1)[valid] @ transform[:3, :3].T + transform[:3, 3]
     # A broad fixed region of the table around the object, including space above/below it.
     mask = ((abs(points[:, 0] - .1) < .25) & (abs(points[:, 1] - .1) < .25)
             & (points[:, 2] > -.12) & (points[:, 2] < .30))

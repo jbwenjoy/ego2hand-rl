@@ -65,10 +65,21 @@ def support_evidence(source_path,config_path,data_root,visible,output):
     return evidence
 
 
-def freeze(source_path, evidence_path, config_path, output):
+def freeze(source_path, evidence_path, config_path, output, original_source=None):
     source=json.loads(source_path.read_bytes())
     evidence=json.loads(evidence_path.read_bytes())
     cfg=json.loads(config_path.read_bytes())
+    bound_source = source_path
+    if original_source is not None:
+        original = json.loads(original_source.read_bytes())
+        for key in ("sequence", "frames", "object_id"):
+            if source[key] != original[key]:
+                raise ValueError(f"Source review differs from the exported {key}")
+        for original_pin, review_pin in ((original["source_poses"], source["source_poses"]),
+                                        (original["geometry"]["source"], source["geometry"]["source"])):
+            if original_pin["sha256"] != review_pin["sha256"]:
+                raise ValueError("Source review differs from exported geometry or poses")
+        bound_source = original_source
     if source.get("role")!="evaluation after recipe freeze" or not source.get("freeze"):
         raise ValueError("Expected the source-only output of frozen evaluation intake")
     if (evidence.get("source_report_sha256")!=file_pin(source_path)["sha256"]
@@ -102,7 +113,7 @@ def freeze(source_path, evidence_path, config_path, output):
     file=output/"source_intervals.npz"
     np.savez_compressed(file,source_frame_ids=frames,**arrays)
     info=dict(sequence=source["sequence"],object=source["object_id"],config=cfg,config_sha256=file_pin(config_path)["sha256"],
-              recipe_freeze_sha256=source["freeze"]["sha256"],raw_source_report_sha256=file_pin(source_path)["sha256"],
+              recipe_freeze_sha256=source["freeze"]["sha256"],raw_source_report_sha256=file_pin(bound_source)["sha256"],
               source_evidence=file_pin(evidence_path),logic=file_pin(stage.__file__),tool=file_pin(__file__),
               intervals_file=file.name,intervals_sha256=file_pin(file)["sha256"],
               frozen_at=datetime.now(timezone.utc).isoformat(),**meta)

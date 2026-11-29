@@ -6,6 +6,49 @@ triangle's geometric coordinates, including open/nonmanifold source regions.
 import numpy as np
 
 
+def longitudinal_convex_parts(mesh, count):
+    """Enclose triangle strips of an elongated rigid object in separate convex hulls."""
+    import trimesh
+    axis = np.linalg.eigh(np.cov(mesh.vertices.T))[1][:, -1]
+    face_pos = mesh.triangles_center @ axis
+    parts = []
+    for faces in np.array_split(np.argsort(face_pos), count):
+        vertices = mesh.vertices[np.unique(mesh.faces[faces])]
+        parts.append(trimesh.convex.convex_hull(vertices))
+    return parts
+
+
+def surface_convex_parts(mesh,normal,grid=(8,6)):
+    """Clip a support scan into bounded columns in its work-plane frame before convexifying."""
+    import trimesh
+    normal=np.asarray(normal,dtype=float)
+    normal=normal/np.linalg.norm(normal)
+    projected=mesh.vertices-np.outer(mesh.vertices@normal,normal)
+    axis=np.linalg.eigh(np.cov(projected.T))[1][:,-1]
+    axis-=normal*(axis@normal)
+    axis/=np.linalg.norm(axis)
+    axes=(axis,np.cross(normal,axis))
+    subsets=[mesh]
+    for direction,count in zip(axes,grid,strict=True):
+        coords=mesh.vertices@direction
+        edges=np.linspace(coords.min()-1e-7,coords.max()+1e-7,count+1)
+        clipped=[]
+        for part in subsets:
+            for low,high in zip(edges[:-1],edges[1:],strict=True):
+                verts,faces,_=trimesh.intersections.slice_faces_plane(part.vertices,part.faces,direction,direction*low)
+                if not len(faces):continue
+                verts,faces,_=trimesh.intersections.slice_faces_plane(verts,faces,-direction,direction*high)
+                if len(faces):clipped.append(trimesh.Trimesh(vertices=verts,faces=faces,process=False))
+        subsets=clipped
+    hulls=[]
+    for part in subsets:
+        vertices=part.vertices[np.unique(part.faces)]
+        if np.linalg.matrix_rank(vertices-vertices.mean(0),tol=1e-7)<3:
+            vertices=np.vstack([vertices,vertices-normal*.0002])
+        hulls.append(trimesh.convex.convex_hull(vertices))
+    return hulls
+
+
 def bake_scene(scene,expected_bounds):
     import trimesh
     vertices=[];faces=[];nodes=[];offset=0

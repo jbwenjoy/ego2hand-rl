@@ -1,0 +1,17 @@
+{
+  "split": "configs/phase2_carton_split_v1.json",
+  "training": [
+    "runs/phase2_branches_s1_contact6_v1",
+    "runs/phase2_branches_s3_contact6_v1"
+  ],
+  "diagnostic": [
+    "runs/phase2_branches_s4_contact6_v1"
+  ],
+  "updates": 600,
+  "batch_start_groups": 4,
+  "learning_rate": 0.0003,
+  "response_difference_weight": 1.0,
+  "ranking_noise_floor_mm": 0.05,
+  "fit": "One-step residual network trained through three recursive steps with equal-start response-difference supervision. Absolute reference targets and static geometry supplied from the source at each step. No predicted step receives future measured state.",
+  "scope": "Matched second pass. Only carton and table collision geometry solref time constants change from 20 ms to 6 ms. Initial physical eligibility, per-branch penetration and model selections are reported separately."
+}

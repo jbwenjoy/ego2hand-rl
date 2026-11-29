@@ -12,9 +12,16 @@ from scipy.spatial.transform import Rotation
 from probe_flash_wuji_replay import rebuilt
 
 
-def check(parquet,checkpoint,condition,height,duration):
+def check(parquet,checkpoint,condition,height,duration,contact_ms=None,sim_profile=None):
     start=time.perf_counter()
-    env=rebuilt(parquet,checkpoint,condition)
+    env=rebuilt(parquet,checkpoint,condition,sim_profile=sim_profile)
+    if contact_ms is not None:
+        from supermimic_research.runtime.phase2_contact import configure_carton_contacts
+        applied=getattr(env.solver,"wuji_conditioning",{}).get("box_table_geom_solref_ms")
+        if applied is None:
+            configure_carton_contacts(env,contact_ms)
+        elif applied != contact_ms:
+            raise ValueError("Conflicting support contact parameters")
     solver=env.solver
     m=solver.mj_model;d=solver.mjw_data
     ob=env.scene.objects[0];bid=ob.bodies[0].body_id
@@ -24,7 +31,15 @@ def check(parquet,checkpoint,condition,height,duration):
     mass=float(m.body_mass[body]);weight=mass*9.81;dt=env.sim_dt
     readset=env.reference if hasattr(env,'reference') else None
     obj=env.state_0.body_q.numpy()[bid]
-    # Active collision mesh support, in the actual Newton scene and original top plane z=0.
+    # Measure the top of this scene's horizontal support before offsetting the object.
+    md=mujoco.MjData(m)
+    solver._update_mjc_data(md,env.model,env.state_0)
+    mujoco.mj_kinematics(m,md)
+    table_body=m.body("support").id
+    table_geom,=[g for g in range(m.ngeom) if m.geom_bodyid[g]==table_body and
+                 (m.geom_contype[g] or m.geom_conaffinity[g])]
+    np.testing.assert_allclose(md.geom_xmat[table_geom].reshape(3,3)[:,2],[0,0,1],atol=1e-6)
+    table_top=float(md.geom_xpos[table_geom,2]+m.geom_size[table_geom,2])
     bottoms=[]
     for shape in ob.shapes.ids():
         if not int(env.model.shape_flags.numpy()[shape]) & int(newton.ShapeFlags.COLLIDE_SHAPES):continue
@@ -33,7 +48,7 @@ def check(parquet,checkpoint,condition,height,duration):
         local=Rotation.from_quat(xf[3:]).apply(verts)+xf[:3]
         world=Rotation.from_quat(obj[3:]).apply(local)+obj[:3]
         bottoms.append(float(world[:,2].min()))
-    q=env.state_0.joint_q.numpy();q[list(ob.root.free_q_ids)[2]]+=height-min(bottoms)
+    q=env.state_0.joint_q.numpy();q[list(ob.root.free_q_ids)[2]]+=height+table_top-min(bottoms)
     env.state_0.joint_q.assign(q);env.state_0.joint_qd.zero_()
     newton.eval_fk(env.model,env.state_0.joint_q,env.state_0.joint_qd,env.state_0)
     # Move the hand away in world x in both the commanded and actual coordinates.
@@ -79,7 +94,7 @@ def check(parquet,checkpoint,condition,height,duration):
                generalized_force_residual=residual<=.03*weight,
                freefall=(height==0 or touch is not None and abs(touch-expected)<=.006 and drift<1.))
     return dict(artifact_role="passive geometry fixture",scheme="movable_dof_mean_v1" if condition else "upstream default",
-                conditioned=condition,drop_m=height,sim_dt=dt,mass_kg=mass,stationary_load_bodyweights=settled,
+                conditioned=condition,drop_m=height,table_top_m=table_top,sim_dt=dt,mass_kg=mass,stationary_load_bodyweights=settled,
                 full_equation_xyz_rms_N=residual,peak_equation_xyz_N=float(v[:,3].max()),
                 time_to_contact_s=touch,ballistic_expected_s=expected,freefall_peak_error_mm=drift,
                 meaninertia=float(solver.mjw_model.stat.meaninertia.numpy()[0]),
@@ -93,12 +108,15 @@ if __name__=='__main__':
     for key in ('checkpoint','parquet','out','warp-cache'):p.add_argument('--'+key,type=Path,required=True)
     p.add_argument('--device',default='cuda:0');p.add_argument('--duration',type=float,default=.8)
     p.add_argument('--corrected-only',action='store_true')
+    p.add_argument('--contact-ms',type=int,choices=[6])
+    p.add_argument('--sim-profile')
     a=p.parse_args();a.out.mkdir(parents=True,exist_ok=False)
     wp.config.kernel_cache_dir=str(a.warp_cache);wp.init();wp.set_device(a.device)
     rows=[];arrays={}
     for condition in ([True] if a.corrected_only else [False,True]):
         for drop in [0.,.05]:
-            row,v=check(a.parquet,a.checkpoint,condition,drop,a.duration);rows.append(row)
+            row,v=check(a.parquet,a.checkpoint,condition,drop,a.duration,a.contact_ms,a.sim_profile);rows.append(row)
+            if a.contact_ms is not None:row["box_table_geom_solref_ms"]=a.contact_ms
             arrays[f'condition{int(condition)}_drop{int(1000*drop)}mm']=v
             print(row,flush=True)
     np.savez_compressed(a.out/'states.npz',**arrays)

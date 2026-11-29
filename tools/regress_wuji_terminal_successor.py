@@ -68,8 +68,8 @@ def run(args):
     start=time.perf_counter();args.out.mkdir(exist_ok=False,parents=True)
     if jax.default_backend()!="cpu":raise ValueError("Diagnostic must run on CPU")
     directory=args.checkpoints
-    parent=directory/"state_456960.safetensors"; clean_path=directory/"replay_456960.safetensors"
-    poisoned=directory/"replay_548352.safetensors"
+    parent=directory/f"state_{args.parent_step}.safetensors"; clean_path=directory/f"replay_{args.clean_step}.safetensors"
+    poisoned=directory/f"replay_{args.bad_step}.safetensors"
     meta=read_checkpoint_metadata(parent)
     saved=checkpoint_config(meta);config=instantiate_typed(OmegaConf.create(saved["training"]),TrainingConfig)
     healthy_templates=json.loads((directory.parent/"critic_schema.json").read_bytes())
@@ -106,7 +106,7 @@ def run(args):
         jax.block_until_ready(state)
         return state,metrics
     clean=archived_batch(clean_path,np.arange(n,dtype=int))
-    real=archived_batch(poisoned,np.array([3677]))
+    real=archived_batch(poisoned,np.array([args.bad_row]))
     assert bool(real.terminated[0]) and not bool(real.truncated[0])
     assert not np.isfinite(np.asarray(real.next_observation)).all()
     sample_key=jax.random.split(base.key)[1]
@@ -141,7 +141,7 @@ def run(args):
     assert refused
     assert finite_candidate_or_raise(fixed_state,fixed_metrics) is fixed_state
     assert not any(len(v) for v in observed_physics_rows(introduced,protected))
-    # Secondary diagnostic only: the archived 2^22 fp16 loss scale can itself cause a native
+    # Secondary diagnostic only: a large archived fp16 loss scale can itself cause a native
     # skipped gradient. Repeat on the same data/weights at scale 1024 to exercise BOTH optimizers.
     lower=base.replace(loss_scale=base.loss_scale.replace(scale=jnp.asarray(1024.,dtype=jnp.float32)))
     low_state,low_metrics=try_update(protected.rl_batch,lower)
@@ -191,7 +191,7 @@ def run(args):
     assert tree_hash(training_checkpoint(base))==before
     report=dict(scope='Offline committed replay fixture, no environment step, no policy saved or scored, no WM fit.',
        parent=dict(path=parent.name,sha256=digest(parent),optimizer_step=int(base.global_update_step)),
-       healthy_replay_sha256=digest(clean_path),source_bad_row=dict(archive=poisoned.name,sha256=digest(poisoned),slot=3677),
+       healthy_replay_sha256=digest(clean_path),source_bad_row=dict(archive=poisoned.name,sha256=digest(poisoned),slot=args.bad_row),
        fixture=dict(ring_rows=n,sampled_with_replacement=config.replay.batch_size,chosen_slot=chosen,
           occurrences_in_native_sample=int((sample_indices==chosen).sum()),n_step=config.replay.n_step,compute_dtype=str(dtype),
           parent_loss_scale=float(base.loss_scale.scale),reward_term_weights=np.asarray(weights).tolist()),
@@ -211,4 +211,8 @@ def run(args):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--checkpoints',type=Path,required=True);p.add_argument('--out',type=Path,required=True)
+    p.add_argument("--parent-step",type=int,default=456960)
+    p.add_argument("--clean-step",type=int,default=456960)
+    p.add_argument("--bad-step",type=int,default=548352)
+    p.add_argument("--bad-row",type=int,default=3677)
     run(p.parse_args())

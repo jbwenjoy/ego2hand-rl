@@ -45,7 +45,7 @@ def freeze(repo, upstream, parquets, output):
     include("experiment", [repo/"tools"/(name+".py") for name in tools])
     include("experiment",[Path(__file__)])
     runtime = repo/"src/supermimic_research/runtime"
-    include("runtime",[runtime/(n+".py") for n in ("flash_solver","flash_multiref","flash_multiref_checkpoint",
+    include("runtime",[runtime/(n+".py") for n in ("flash_solver","flash_multiref","flash_multiref_checkpoint","flash_transition_guard",
                                                    "flash_wuji","flash_wuji_objective","flash_quality")])
     include("runtime",[repo/"src/supermimic_research/learning"/(n+".py") for n in ("flash_imagination","flash_imagination_hook")])
     include("runtime",[repo/"src/supermimic_research"/(n+".py") for n in ("artifacts","strict_json")])

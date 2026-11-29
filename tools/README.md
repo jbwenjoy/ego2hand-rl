@@ -1,5 +1,7 @@
 # 实验脚本
 
+新 HO-Cap 示范的手指参考默认由 Wuji SDK 离线生成；本地指尖 IK 对照可选 `--local-ik`。SDK 安装在预处理环境，正式训练读取已生成的参考。[入口、依赖及离线角度用法](../docs/wuji-sdk-hocap-comparison.md)
+
 ## 重放已经求解的纸盒动作
 
 手边有重放包时，这一步只需要 CPU、MuJoCo 3.11.0 和 NumPy。展开 `Wuji-HOCap-carton-replay.zip` 后，用仓库里的脚本读取解压目录。下面假设文件解压到了仓库根目录下的 `replay/`。

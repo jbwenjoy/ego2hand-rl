@@ -16,19 +16,23 @@ from flash_chord.embodiments.base import Embodiment
 from flash_chord.envs.rl import RLEnv,RLEnvConfig
 from flash_chord.evaluation.harness import apply_evaluation_composition
 from flash_chord.scene.collision import CollisionPolicy
-from flash_chord.scene.setup import setup_scene
+from supermimic_research.runtime.flash_work_support import setup_scene
 from flash_chord.training.checkpoint import read_checkpoint_metadata
 from flash_chord.training.checkpoint_metadata import checkpoint_config
 
 from supermimic_research.runtime.flash_quality import COMMANDS,STATES,SolverRecorder
 
 
-def rebuilt(parquet,checkpoint,condition=False):
+def rebuilt(parquet,checkpoint,condition=False,sim_profile=None):
     cfg=checkpoint_config(read_checkpoint_metadata(checkpoint))
     term=deepcopy(cfg['env']['termination'])
     apply_evaluation_composition(cfg,world_count=1,reset_mode='explicit')
     cfg['env']['termination']=term
-    if condition:
+    from supermimic_research.runtime.phase2_contact import Hand12Carton6Config, apply_contact_profile
+    hand_profile = f"{Hand12Carton6Config.__module__}.{Hand12Carton6Config.__name__}"
+    if sim_profile is not None:
+        cfg['env']['sim']['_target_'] = sim_profile
+    elif condition and cfg['env']['sim'].get('_target_') != hand_profile:
         cfg['env']['sim']['_target_']='supermimic_research.runtime.flash_solver.WujiSimConfig'
     cfg=OmegaConf.create(cfg)
     ec=instantiate_typed(cfg.env,RLEnvConfig)
@@ -38,7 +42,12 @@ def rebuilt(parquet,checkpoint,condition=False):
                       include_support=cfg.scene.support,decompose_objects=cfg.scene.decompose_objects,
                       object_scale_min=cfg.scene.object_scale_min,object_scale_max=cfg.scene.object_scale_max,
                       contact_friction=cfg.scene.contact_friction,object_free_joint_damping=cfg.scene.object_free_joint_damping)
+    from supermimic_research.runtime.flash_relations import orient_exported_table, bind_wuji_observation
+    orient_exported_table(setup,parquet)
     env=RLEnv(setup.scene,setup.reference,ec)
+    if isinstance(ec.sim, Hand12Carton6Config):
+        apply_contact_profile(env)
+    bind_wuji_observation(env,parquet)
     env.reset(frame_id=0)
     return env
 

@@ -1,0 +1,11 @@
+{
+  "training_switches": [0, 25],
+  "first_fit_interval": 40,
+  "test_switch": 12,
+  "handbacks": [52, 67],
+  "seed": 42,
+  "updates": 600,
+  "batch": 64,
+  "learning_rate": 0.00015,
+  "scope": "S9 development only. Fit existing shared actor weights on the saved successful controllers' observations and actions from hold through release. Source time and assets overlap between training and testing; no test-branch transition or post-handback teacher label in fitting. One final endpoint, no selection on physical outcomes."
+}

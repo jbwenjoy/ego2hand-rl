@@ -38,15 +38,30 @@ def write(path, obj):
     path.write_text(json.dumps(obj, indent=2, allow_nan=False), encoding="utf8")
 
 
-def initialize(scene, frame, native, cfg, stage, extent):
+class WarmupEnded(RuntimeError):
+    """The native rollout terminated before the requested branch frame."""
+
+
+def initialize(scene, frame, native, cfg, stage, extent, *, configure_before_reset=None,
+               actor=None, warm_steps=0):
     e = RLEnv(scene.scene, scene.reference, instantiate_typed(cfg.env, RLEnvConfig))
     if getattr(e.solver, "wuji_conditioning", {}).get("scheme") != "movable_dof_mean_v1":
         raise ValueError("Requires the force-validated conditioned solver")
     if not e.device.is_cpu or e.config.auto_reset or e.config.voc.max_force or e.config.voc.max_torque:
         raise ValueError("The experiment requires CPU-only, unassisted, no-auto-reset simulation")
+    if configure_before_reset is not None:
+        configure_before_reset(e)
     bridge = WarpRLEnv(e)
     bridge.set_curriculum(stage)
-    e.reset(frame_id=frame)
+    e.reset(frame_id=frame-warm_steps)
+    if warm_steps:
+        if actor is None or native is not None or frame < warm_steps:
+            raise ValueError("Invalid actor warm-up")
+        for _ in range(warm_steps):
+            observation=np.r_[e.observation.numpy().ravel(),extent]
+            transition=bridge.step(jnp.asarray(actor(observation)[None]))
+            if bool(np.asarray(transition.terminated)[0]) or bool(np.asarray(transition.truncated)[0]):
+                raise WarmupEnded(f"Terminated before branch at {frame}")
     obj=e.scene.objects[0]
     prepare_contact=np.zeros(6)
     if native is not None:

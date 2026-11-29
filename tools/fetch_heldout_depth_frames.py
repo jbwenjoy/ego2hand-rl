@@ -12,7 +12,11 @@ import yaml
 def fetch(source_meta, stages, dataset, index_dir, urls, output):
     window=json.loads(source_meta.read_bytes())
     if window["role"]!="evaluation after recipe freeze": raise ValueError("Source is not released under a frozen recipe")
-    cfg=json.loads(stages.read_bytes()); first,last=window["frames"]; seq=window["sequence"]
+    fetch_window(window, json.loads(stages.read_bytes()), dataset, index_dir, urls, output)
+
+
+def fetch_window(window, cfg, dataset, index_dir, urls, output, include_labels=False):
+    first,last=window["frames"]; seq=window["sequence"]
     subject=seq.split("/")[0]
     wanted={subject:[f"{seq}/meta.yaml"]+
             [f"{seq}/{camera}/depth_{i:06}.png" for camera in cfg["depth_camera_serials"]
@@ -46,6 +50,9 @@ def fetch(source_meta, stages, dataset, index_dir, urls, output):
                     part=dest.with_suffix(dest.suffix+".partial");part.write_bytes(data);part.replace(dest)
                 rows.append(dict(member=name,available=True,bytes=size,crc32=crc))
         obtain(subject,wanted[subject])
+        if include_labels:
+            obtain("labels", [name.replace("/depth_", "/label_").replace(".png", ".npz")
+                              for name in wanted[subject] if name.endswith(".png")])
         meta=yaml.safe_load((dataset/seq/"meta.yaml").read_bytes())
         obtain("calibration",[f"calibration/extrinsics/{meta['extrinsics']}"]+
                [f"calibration/intrinsics/{s}.yaml" for s in cfg["depth_camera_serials"]])

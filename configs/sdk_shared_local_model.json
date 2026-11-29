@@ -1,0 +1,20 @@
+{
+  "cohort": "runs/sdk_shared_cohort_table_v2",
+  "split": "configs/sdk_shared_pick_place_split.json",
+  "actor_for_collection": "runs/sdk_shared_train_v2/checkpoints/policy_418560.safetensors",
+  "warm_steps": 2,
+  "uniform_frames": 6,
+  "near_contact_quantiles": [0, 0.25, 0.5, 0.75, 1],
+  "horizon": 3,
+  "decision_period": 12,
+  "axes": [0, 2, 4, 8, 12, 16],
+  "pulse": 0.05,
+  "seeds": [318, 319, 320],
+  "width": 512,
+  "updates": 600,
+  "learning_rate": 0.0003,
+  "batch_start_groups": 4,
+  "response_difference_weight": 1,
+  "validation": "For each training source, retain every fifth collected start for candidate-ranking diagnostics. No target data or validation outcome changes the chosen ensemble.",
+  "comparison": "Use the same zero-update and adapted shared actors as the actor-only arm. Every twelfth step score 13 local candidates by predicted stopping and three-step object-corner tracking cost. Execute the chosen first control. All qualification is by native unassisted closed-loop rollout and independent command repeats."
+}

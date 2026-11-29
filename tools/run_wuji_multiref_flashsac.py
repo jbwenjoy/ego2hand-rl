@@ -53,12 +53,18 @@ def run(args):
         raise ValueError("Reserved reference cannot enter the development training bank")
     if args.evaluation_adaptation and (len(refs)!=1 or not all(heldout) or not source_info[0].get("frozen_recipe")):
         raise ValueError("Explicit adaptation requires one recipe-frozen evaluation reference")
+    if getattr(args,"development_adaptation",False) and (len(refs)!=1 or any(heldout) or args.evaluation_adaptation):
+        raise ValueError("Development adaptation requires one development reference")
     capacity=args.worlds_per_reference*len(refs)
     cfg_args = SimpleNamespace(mode="train",worlds=capacity,parquet=refs[0],assets=args.assets,
                                upstream=args.upstream,out=args.out,steps=args.steps,
                                override=[f"training.device={args.device}",*args.override])
     cfg = config_for(cfg_args)
     OmegaConf.update(cfg,"env.contact.sides",["right"],force_add=True)
+    if cfg.env.observation.get("use_relation_reward",False):
+        for stage_cfg in cfg.curriculum.stages:
+            for name,weight in (("digit_object_relation",2.),("tool_surface_progress",4.)):
+                OmegaConf.update(stage_cfg,"objective_weights."+name,weight,force_add=True)
     raw_thresholds=list(cfg.curriculum.thresholds)
     if args.curriculum_horizon_steps is None:
         # The isolated health arm removes assistance even at reference-reset settling.
@@ -117,13 +123,25 @@ def run(args):
             warp_version=wp.__version__,newton_version=getattr(newton,"__version__","unknown"),
         )
         environment["physics_identity"]=parameters["physics_identity"]
+        if "right_finger_mean_actuator_torque_normalized" in joined.layout.block_names:
+            from supermimic_research.runtime import flash_torque
+            parameters["physics_identity"]["torque_observation_sha256"]=hashlib.sha256(Path(flash_torque.__file__).read_bytes()).hexdigest()
+        if "source_relation_working_point" in joined.layout.block_names:
+            from supermimic_research.runtime import flash_relations,flash_relation_reward
+            for module in (flash_relations,flash_relation_reward):
+                parameters["physics_identity"][module.__name__]=hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
         fingerprint=hashlib.sha256(json.dumps(parameters,sort_keys=True).encode()).hexdigest()
         environment["source_fingerprint"]=fingerprint
+        if args.max_rejected_collections:
+            environment["max_rejected_collections"]=args.max_rejected_collections
         environment["hybrid"]=args.hybrid
         environment["reference_role"]=("heldout_adaptation" if args.evaluation_adaptation else
-                                       "heldout_contract" if any(heldout) else "development")
+                                       "heldout_contract" if any(heldout) else "development_adaptation"
+                                       if getattr(args,"development_adaptation",False) else "development")
         environment["frozen_evaluation_recipe"]=source_info[0].get("frozen_recipe") if any(heldout) else None
         environment["shared_initial_state"]=str(args.shared_initial_state) if args.shared_initial_state else None
+        if args.initial_actor:
+            environment["paired_zero_step_actor"]=str(args.initial_actor)
         environment["curriculum_protocol"]=dict(mode=curriculum_mode,declared_horizon=args.curriculum_horizon_steps,
                 raw_thresholds=raw_thresholds,mapped_thresholds=list(cfg.curriculum.thresholds),
                 object_scale_override=cfg.voc_scale_override,reset_settling_steps=cfg.reset.voc_decay_steps,
@@ -178,6 +196,9 @@ def run(args):
                                restore_state=args.resume_state,restore_replay=args.resume_replay,
                                max_aux_bytes=args.aux_max_mib*(1<<20),
                                legacy_fingerprint=resume_legacy_fingerprint)
+            if getattr(args,"capture_failure_substeps",False):
+                from supermimic_research.runtime.flash_failure_capture import install_failure_capture
+                hook.guard.on_failure=install_failure_capture(joined)
             class Logger(LocalMetrics):
                 def log(self,metrics,step):
                     super().log(metrics,step)
@@ -193,13 +214,29 @@ def run(args):
                                    native_config={k:train_config[k] for k in train_keys})
                 initializer=SharedInitialState(args.shared_initial_state,args.create_shared_initial_state,
                                                init_contract,args.out)
-            if args.adapt_from_actor:
+            if args.adapt_from_actor or args.initial_actor:
                 baseline_initializer=initializer
                 def initialize_adaptation(learner):
                     if baseline_initializer is not None: learner=baseline_initializer(learner)
-                    return transfer_actor(learner,args.adapt_from_actor,joined.policy_schema,args.out)
+                    if args.initial_actor:
+                        from flash_chord.training.checkpoint import read_checkpoint_metadata
+                        if int(read_checkpoint_metadata(args.initial_actor)["environment_steps"])!=0:
+                            raise ValueError("Paired initialization needs a zero-step native actor")
+                    return transfer_actor(learner,args.adapt_from_actor or args.initial_actor,joined.policy_schema,args.out)
                 initializer=initialize_adaptation
+            if args.save_initial_policy:
+                original_initializer=initializer
+                def publish_initial(learner):
+                    from flash_chord.training.flash_sac.checkpoint import actor_inference_state,save_actor_checkpoint
+                    if original_initializer is not None:
+                        learner=original_initializer(learner)
+                    save_actor_checkpoint(args.out/"policy_0.safetensors",actor_inference_state(learner),
+                                          metadata={**metadata,"environment_steps":0,"global_update_step":0,
+                                                    "curriculum_stage":0,"checkpoint_set_id":"initial"})
+                    return learner
+                initializer=publish_initial
             learner=run_shared_training(joined,training,logger=Logger(args.out),transition_hook=hook,initializer=initializer,
+                                 max_rejected_collections=args.max_rejected_collections,
                                  checkpoint_dir=args.out/"checkpoints",log_interval=args.log_interval,
                                  voc_scale_override=cfg.voc_scale_override,checkpoint_metadata=metadata)
             steps=int(jax.device_get(learner.environment_steps))
@@ -227,6 +264,8 @@ if __name__=="__main__":
     p.add_argument("--steps",type=int,required=True)
     p.add_argument("--worlds-per-reference",type=int,required=True)
     p.add_argument("--device",default="cpu")
+    p.add_argument("--capture-failure-substeps",action="store_true",help="Capture native CUDA solver states, controls, warm starts and contact pairs for the first rejected transition.")
+    p.add_argument("--max-rejected-collections",type=int,default=0,help="For native-only training, allow this many captured single-world terminal successor failures to discard and recollect the entire vector. Zero stops immediately.")
     p.add_argument("--log-interval",type=int,default=4)
     p.add_argument("--checkpoint-every",type=int)
     p.add_argument("--curriculum-horizon-steps",type=int,
@@ -235,7 +274,10 @@ if __name__=="__main__":
     p.add_argument("--resume-replay",type=lambda s:Path(s).resolve())
     p.add_argument("--shared-initial-state",type=lambda s:Path(s).resolve())
     p.add_argument("--create-shared-initial-state",action="store_true")
+    p.add_argument("--save-initial-policy",action="store_true")
+    p.add_argument("--initial-actor",type=lambda s:Path(s).resolve(),help="Use identical untrained actor tensors across paired runs.")
     p.add_argument("--evaluation-adaptation",action="store_true",help="Run only a single frozen evaluation reference as an explicitly timed adaptation.")
+    p.add_argument("--development-adaptation",action="store_true",help="Allow actor-only transfer for a single development reference.")
     p.add_argument("--adapt-from-actor",type=lambda s:Path(s).resolve(),help="Transfer actor and batch statistics only, leaving adaptation counters at zero.")
     p.add_argument("--hybrid",action="store_true")
     p.add_argument("--wm-history",type=int,default=32)
@@ -252,8 +294,13 @@ if __name__=="__main__":
     if bool(a.resume_state)!=bool(a.resume_replay): p.error("Provide both native training-state and replay checkpoints")
     if a.create_shared_initial_state and not a.shared_initial_state: p.error("Specify shared initial-state directory")
     if a.resume_state and a.shared_initial_state: p.error("Choose checkpoint resume or zero-step initialization")
-    if a.adapt_from_actor and (not a.evaluation_adaptation or a.resume_state):
-        p.error("An actor transfer is valid only when starting a new explicit evaluation adaptation")
+    if a.max_rejected_collections<0 or (a.max_rejected_collections and not a.capture_failure_substeps):
+        p.error("A positive recollection limit requires substep capture")
+    if a.resume_state and a.save_initial_policy: p.error("Zero-step policy export requires a fresh run")
+    if a.initial_actor and (a.resume_state or a.adapt_from_actor or a.evaluation_adaptation):
+        p.error("Paired zero-step initialization requires a fresh development run")
+    if a.adapt_from_actor and (not (a.evaluation_adaptation or a.development_adaptation) or a.resume_state):
+        p.error("An actor transfer requires a fresh explicit adaptation")
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE","false")
     if a.device=="cpu":
         os.environ["CUDA_VISIBLE_DEVICES"]=""

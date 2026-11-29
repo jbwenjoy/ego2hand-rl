@@ -1,6 +1,7 @@
 """Prepare Wuji direct-IK reference arrays and relocatable assets for FlashCHORD."""
 import argparse
 import json
+import re
 from pathlib import Path
 import shutil
 from xml.etree import ElementTree as ET
@@ -97,19 +98,38 @@ def prepare(source_path, direct_path, root, stored=None):
     mass = float(model.body_mass[body])
     cp, cn, ca, distances = contact_geometry(mesh, obj, human, com, stored)
     oid = source["object_id"]
-    sequence = source["sequence"].split("/")[0].replace("_","")+"_"+oid
-    relassets = Path("object_assets")/"hocap"/oid
+    dataset = source.get("source_dataset", "hocap")
+    sequence = source.get("export_sequence", source["sequence"].split("/")[0].replace("_","")+"_"+oid)
+    if not all(re.fullmatch(r"[a-zA-Z0-9_-]+", part) for part in (dataset, sequence, oid)):
+        raise ValueError("Invalid motion or asset identifier")
+    relassets = Path("object_assets")/dataset/oid
     asset_dir = root/"assets"/relassets
     write_assets(asset_dir,oid,mesh_path,hull_path,mass,com,inertia)
-    prefix = root/"assets/human_motion_data/hocap"
+    prefix = root/"assets/human_motion_data"/dataset
     stage = prefix/"reconstructed_stage"
     stage.mkdir(exist_ok=True, parents=True)
-    assert direct["table"]["unit_normal"] == [0.0,0.0,1.0] and direct["table"]["z_intercept_m"] == 0
+    normal=np.asarray(direct["table"]["unit_normal"],float)
+    np.testing.assert_allclose(np.linalg.norm(normal),1.,atol=1e-8,rtol=0)
+    if normal[2]<=0: raise ValueError("Expected an upward-facing table")
+    table_z = float(direct["table"]["z_intercept_m"])
+    if not np.isfinite(table_z):
+        raise ValueError("Non-finite horizontal support height")
     stagefile=stage/f"{sequence}_support.usda"
     stagefile.write_text('#usda 1.0\n(\n    upAxis = "Z"\n    metersPerUnit = 1\n)\n'
                          'def Cube "Table"\n{\n    double size = 1.44\n'
-                         '    double3 xformOp:translate = (0, 0, -0.72)\n'
+                         f'    double3 xformOp:translate = (0, 0, {table_z - 0.72})\n'
                          '    uniform token[] xformOpOrder = ["xformOp:translate"]\n}\n',encoding="utf-8")
+    tilted=not np.array_equal(normal,[0.,0.,1.])
+    if tilted:
+        center=np.array([0.,0.,table_z])-.72*normal
+        quat=np.r_[-normal[1],normal[0],0.,1.+normal[2]]
+        quat/=np.linalg.norm(quat)
+        xyz=", ".join(map(str,center))
+        orientation_text=", ".join(map(str,quat[[3,0,1,2]]))
+        stagefile.write_text('#usda 1.0\n(\n    upAxis = "Z"\n    metersPerUnit = 1\n)\n'
+            'def Cube "Table"\n{\n    double size = 1.44\n'
+            f'    double3 xformOp:translate = ({xyz})\n    quatd xformOp:orient = ({orientation_text})\n'
+            '    uniform token[] xformOpOrder = ["xformOp:translate","xformOp:orient"]\n}\n',encoding="utf-8")
     motion = prefix/"processed"/f"sequence_id={sequence}"/"robot_name=wuji_hand2"
     motion.mkdir(parents=True)
     cache = motion/"reference_inputs.npz"
@@ -122,12 +142,18 @@ def prepare(source_path, direct_path, root, stored=None):
     physical=dict(mass_kg=mass, com_body_m=com.tolist(), inertia_body_kg_m2=inertia.tolist(),
                   table=direct["table"], gravity_m_s2=direct["gravity_m_s2"],
                   material_hypotheses=direct["object_hypotheses"], independent_object_measurements=False,
-                  support_source_scope="Flat z=0 table matching direct IK baseline. Effective contact friction and solver settings require scene configuration.")
+                  support_source_scope=f"Fixed table at z-intercept {table_z:g} m matching the reference scene. Effective contact friction and solver settings require scene configuration.")
+    if tilted:
+        physical["support_shape_quat_xyzw"]=quat.tolist()
+        physical["support_shape_center_m"]=center.tolist()
     write_json(motion/"export.json",dict(
         sequence=sequence, original_sequence=source["sequence"], frame_range=frames[[0,-1]].tolist(), source_fps=30.,
         schema_version="motion_v1", motion_kind="single_robot", robot_name="wuji_hand2", side="right",
+        **({"source_dataset":dataset, "source_attribution":source["source_attribution"]} if dataset!="hocap" else {}),
         object_id=oid, mesh_radius_m=float(np.linalg.norm(mesh.vertices-com,axis=1).max()),
-        raw_source=file_pin(source_path), direct_ik=file_pin(direct_path), phase_scope="training/development",
+        raw_source=file_pin(source_path), direct_ik=file_pin(direct_path), phase_scope=source.get("phase_scope","training/development"),
+        **({"frozen_recipe":source["frozen_recipe"]} if "frozen_recipe" in source else {}),
+        **({"finger_retargeter":"wuji_sdk"} if direct.get("sdk") or direct.get("sdk_receipt") else {}),
         source_contact_support=file_pin(stored) if stored else None,
         contact_semantics="Five source tip joints on original scan, nearest triangles, inward normal, <=10 mm. Geometry proxy; neither human force nor certain contact label.",
         tool=file_pin(__file__), arrays=file_pin(cache), support=file_pin(stagefile), physics=physical,
