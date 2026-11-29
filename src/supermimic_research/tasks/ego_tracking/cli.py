@@ -130,6 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     sac = commands.add_parser("train-sac", help="Train an RSL-RL 6 SAC comparison policy")
     sac.add_argument("--reference", action="append", type=Path, required=True)
     sac.add_argument("--config", type=Path, required=True)
+    sac.add_argument("--resume", type=Path)
     sac.add_argument("--device", default="cuda:0")
     sac.add_argument("--out", type=Path, required=True)
 
@@ -183,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
         from .sac_runner import load_sac_cfg, train_sac
 
         result = train_sac([load_reference(path) for path in args.reference], load_sac_cfg(args.config),
-                           args.out, args.device)
+                           args.out, args.device, args.resume)
     elif args.command == "infer":
         from .reference import load_reference
         from .runner import infer, load_train_cfg

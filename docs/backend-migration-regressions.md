@@ -83,6 +83,8 @@ PYTHONPATH="$WORK/rsl6" ego2hand infer --reference "$REF" --run "$WORK/sac" \
   --device cpu --out "$WORK/sac-infer"
 ```
 
-训练结果包括独立的模型状态和已填充的回放槽。回归检查真实末帧观测进入经验池、critic 更新次数、actor 加载与独立回放。此入口用于在相同 mjlab 任务上比较 PPO 与 RSL-RL 6.0.0 SAC。它采用 RSL-RL 自己的实现，旧 FlashSAC 检查点由冻结的 JAX 环境读取。SAC 的完整续训及世界模型迁移仍待验证。
+训练结果包括模型、已填充的回放槽和仿真续训状态。`train-sac --resume <run>` 从上一个训练分段的末尾恢复。可以调整本次 `iterations`，其余配置、参考、设备和依赖版本须匹配。续训回归在 CPU Warp 上覆盖预热、环形缓冲区回绕和部分复位，连续跑与分三段恢复所得的模型、优化器、经验池、仿真状态、探索噪声和随机数状态逐值一致。只包含模型和经验池的早期 SAC 检查点仍可推理。
+
+回归也检查真实末帧观测进入经验池、critic 更新次数、actor 加载与独立回放。此入口用于在相同 mjlab 任务上比较 PPO 与 RSL-RL 6.0.0 SAC。它采用 RSL-RL 自己的实现，旧 FlashSAC 检查点由冻结的 JAX 环境读取。CPU 分段续训的逐值结论适用于所测模拟配置，GPU 回放已有独立数值分叉用例。
 
 在首版 PPO 使用过的原始纸盒运动学参考上，SAC 以相同环境步预算完成 139,520 步及 436 次 critic 更新，保存 131,072 条经验。CPU Warp 独立回放逐值一致。PPO 和 SAC 均只执行 52/140 个控制区间，两种学习器在这条示范上均未抬起纸盒。

@@ -248,3 +248,37 @@ def test_sac_updates_and_reloads_policy_with_replay_evidence(inputs, tmp_path):
     cli("replay", tmp_path / "live", "--reference", ref, "--out", tmp_path / "replay")
     metrics = read(tmp_path / "replay/replay.json")["metrics"]
     assert metrics["max_qpos_delta"] == metrics["max_qvel_delta"] == 0
+
+
+def test_sac_resume_preserves_warmup_and_wrapped_replay(inputs, tmp_path):
+    require_rsl6()
+    import torch
+
+    def run(tag, iterations, previous=None):
+        config = tmp_path / f"{tag}.toml"
+        config.write_text(
+            f"worlds=2\nsteps_per_world=3\niterations={iterations}\nhidden_dims=[16,16]\n"
+            "warmup_transitions=8\nbatch_size=4\nupdates_per_iteration=2\nreplay_capacity=14\n"
+            "[task]\nrandom_start_fraction=1.0\nmax_object_error_m=0.01\n",
+            encoding="utf-8",
+        )
+        out = tmp_path / tag
+        args = ("--resume", previous) if previous else ()
+        cli("train-sac", "--reference", inputs["ppo_reference"], "--config", config,
+            "--device", "cpu", "--out", out, *args)
+        return out
+
+    whole = run("whole", 5)
+    warmup = run("warmup", 1)
+    assert read(warmup / "run.json")["critic_updates"] == 0
+    wrapped = run("wrapped", 2, warmup)
+    replay = torch.load(wrapped / "replay.pt", map_location="cpu", weights_only=True)
+    assert replay["occupied_steps"] == 7 and replay["write_index"] == 2
+    assert bool(replay["dones"].any())
+    resumed = run("resumed", 2, wrapped)
+    for file in ("model.pt", "replay.pt", "continuation.pt"):
+        a, b = [torch.load(path / file, map_location="cpu", weights_only=True) for path in (whole, resumed)]
+        if "schema" in a:
+            assert a.pop("schema") == b.pop("schema")
+        torch.testing.assert_close(a, b, rtol=0, atol=0)
+    assert read(resumed / "run.json")["environment_steps"] == 30
