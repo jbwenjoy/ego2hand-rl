@@ -19,6 +19,7 @@
 | 想看什么 | 从这里开始 |
 | --- | --- |
 | 刚检出仓库，怎样运行第一个检查？ | [本地环境与快速检查](docs/environment.md) |
+| 怎样用 mjlab 训练并独立回放一条 Ego 轨迹？ | [RSL-RL 训练与物理回放](docs/ego-tracking.md) |
 | 手姿怎样变成腕部和手指指令 | [纸盒控制基线](docs/hocap-carton-control-baseline.md) · [控制代码](src/supermimic_research/ego/hocap_carton_control.py) |
 | 仿真怎样处理手、物体和桌面的接触 | [训练前的碰撞检查](docs/hocap-heldout-initial-support.md) · [Wuji 的 FlashCHORD 适配](docs/flashchord-wuji-port.md) |
 | 怎样运行回放、训练或重算结果 | [脚本入口与回放示例](tools/README.md) |
