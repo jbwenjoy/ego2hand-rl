@@ -76,7 +76,7 @@ def run(factor, *, expect_exact=True, contact_capacity=None):
     (OUT/f"wipe_{factor}.json").write_text(json.dumps(physical,indent=2))
     print(factor,{k:v for k,v in physical.items() if k not in ("frames","config_termination")},flush=True)
 
-def run_corrected(*, expect_exact=True, contact_capacity=None):
+def run_corrected(*, expect_exact=True, contact_capacity=None, contact_cone=None, recorder_factory=FaceRecorder):
     """Evaluate the archived phase-2 corrected command prefix and its reversal."""
     fixture = read(Path(__file__).resolve().parents[1] / "configs/whiteboard_corrected_fixture.json")
     paths = {}
@@ -92,12 +92,12 @@ def run_corrected(*, expect_exact=True, contact_capacity=None):
             raise ValueError(f"Frozen whiteboard {key} changed")
     truth, _, frames = source_truth(parquet)
     overrides = {"contact_capacity": contact_capacity} if contact_capacity is not None else {}
-    env = rebuilt(parquet, actor, True, **overrides)
+    env = rebuilt(parquet, actor, True, contact_cone=contact_cone, **overrides)
     env.reset(frame_id=0)
     origin, basis, intended, reference_xy, point = _work_reference(parquet, truth)
     with np.load(paths["commands"]) as source:
         tape = {key: source[key] for key in source.files}
-    rec = FaceRecorder(env, point, env.config.observation.work_face_radius_m)
+    rec = recorder_factory(env, point, env.config.observation.work_face_radius_m)
     trace, events = play_recorded_controls(env, rec, tape, stop_at_termination=False)
     obj = trace["body_q"][:, rec.obj_id]
     n = len(obj) - 1
@@ -133,6 +133,8 @@ def run_corrected(*, expect_exact=True, contact_capacity=None):
         dual_loaded_before_terminal=int(loaded[:prefix].sum()), source_work_intervals=int(intended.sum()),
         forward=by_stroke[0], reversal=by_stroke[1], completed_source_clip=prefix == len(frames) - 1,
     )
+    if contact_cone is not None:
+        report["contact_cone"] = contact_cone
     write_json(OUT / "wipe_corrected.json", report)
     np.savez_compressed(OUT / "wipe_corrected.npz", obj=obj, hand=hand, work=work,
                         loaded=loaded, xy=xy, source_xy=source_xy)

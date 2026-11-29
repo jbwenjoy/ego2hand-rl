@@ -155,13 +155,21 @@ def _whiteboard_fixture(inputs, tmp_path, case, *, migrated=False):
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths),
                V2D_ASSETS_DIR=str(legacy / "runs/multiskill_oakink_compact_v1/physical/assets"))
     output = tmp_path / "wipe"
+    window = ["--contact-window", "115", "119"] if case == "wipe-corrected" else []
     completed = subprocess.run(
         [inputs["flash_python"], "-B", str(root / "tools/check_ego_tracking_legacy.py"), case,
          "--legacy-root", str(legacy), "--out", str(output),
-         "--physics-profile", "warp311" if migrated else "legacy"],
+         "--physics-profile", "warp311" if migrated else "legacy", *window],
         env=env, capture_output=True, text=True,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
+    if window:
+        contacts = read(output / "contact-window.json")
+        with np.load(output / "wipe_corrected.npz", allow_pickle=False) as signals:
+            digits = np.asarray(contacts["palm_thumb_to_little_normal_load_bw"])
+            assert digits.shape == (4, 6)
+            # The two paths sum individual float32 contact loads in different orders.
+            np.testing.assert_allclose(digits.sum(1), signals["hand"][115:119], atol=2e-6, rtol=0)
     return output
 
 

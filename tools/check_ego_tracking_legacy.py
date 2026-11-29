@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import nullcontext
+from functools import partial
 from importlib.metadata import version
 import json
 import os
@@ -13,9 +14,13 @@ from supermimic_research.artifacts import file_pin
 from supermimic_research.strict_json import write_json
 
 
-def check(case: str, legacy_root: Path, output: Path, *, profile="legacy") -> None:
+def check(case: str, legacy_root: Path, output: Path, *, profile="legacy", contact_window=None, contact_cone=None) -> None:
     if profile == "warp311" and not case.startswith("wipe"):
         raise ValueError("The warp311 compatibility profile is for the FlashCHORD whiteboard cases")
+    if contact_window is not None and (case != "wipe-corrected" or not 0 <= contact_window[0] < contact_window[1]):
+        raise ValueError("Contact windows require increasing, zero-based intervals in the corrected replay")
+    if contact_cone is not None and (case != "wipe-corrected" or profile != "warp311"):
+        raise ValueError("The contact cone comparison uses the corrected Warp 3.11 replay")
     original = legacy_root.resolve(strict=True)
     expected = original / "runs/contact_timestep_closeout_v1"
     output = output.resolve()
@@ -39,12 +44,12 @@ def check(case: str, legacy_root: Path, output: Path, *, profile="legacy") -> No
     try:
         os.chdir(original)
         with compatibility:
-            _check(case, output, expected, upgraded)
+            _check(case, output, expected, upgraded, contact_window, contact_cone)
     finally:
         os.chdir(previous)
 
 
-def _check(case, output, expected, upgraded):
+def _check(case, output, expected, upgraded, contact_window, contact_cone):
     trace = None
     factory = None
     comparison = {}
@@ -75,6 +80,12 @@ def _check(case, output, expected, upgraded):
         replay.OUT = output
         overrides = {"expect_exact": False, "contact_capacity": 4096} if upgraded else {}
         if case == "wipe-corrected":
+            if contact_cone is not None:
+                overrides["contact_cone"] = contact_cone
+            if contact_window is not None:
+                from supermimic_research.runtime.whiteboard_contacts import WhiteboardContactRecorder
+
+                overrides["recorder_factory"] = partial(WhiteboardContactRecorder, window=contact_window, output=output)
             result = replay.run_corrected(**overrides)
             if upgraded:
                 comparison["corrected"] = result
@@ -130,5 +141,10 @@ if __name__ == "__main__":
     parser.add_argument("--physics-profile", choices=("legacy", "warp311"), default="legacy")
     parser.add_argument("--legacy-root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--contact-window", type=int, nargs=2, metavar=("START", "STOP"),
+                        help="Record every solver step in the half-open interval of the corrected replay")
+    parser.add_argument("--contact-cone", choices=("pyramidal", "elliptic"),
+                        help="Choose a friction cone for the Warp 3.11 corrected replay")
     arguments = parser.parse_args()
-    check(arguments.case, arguments.legacy_root, arguments.out, profile=arguments.physics_profile)
+    check(arguments.case, arguments.legacy_root, arguments.out, profile=arguments.physics_profile,
+          contact_window=arguments.contact_window, contact_cone=arguments.contact_cone)

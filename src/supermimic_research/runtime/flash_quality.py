@@ -122,6 +122,34 @@ def world_tips(body_poses, hand):
     return np.stack(points,axis=1)
 
 
+class FaceRecorder(SolverRecorder):
+    """Measure normal load on the designated tool face and work surface."""
+
+    def __init__(self, env, point, radius):
+        super().__init__(env)
+        self.point = point
+        self.radius = radius
+        self.work_load = []
+        self.work_support_ids = getattr(env, "wuji_work_support_ids", self.support_ids)
+        self.work_front = getattr(env, "wuji_work_front_normal", None)
+
+    def step(self, s0, s1, control, contacts, dt):
+        super().step(s0, s1, control, contacts, dt)
+        n = int(contacts.rigid_contact_count.numpy()[0])
+        a, b = contacts.rigid_contact_shape0.numpy()[:n], contacts.rigid_contact_shape1.numpy()[:n]
+        obj0, obj1 = np.isin(a, self.object_ids), np.isin(b, self.object_ids)
+        pair = (obj0 & np.isin(b, self.work_support_ids)) | (obj1 & np.isin(a, self.work_support_ids))
+        local = np.where(obj0[:, None], contacts.rigid_contact_point0.numpy()[:n],
+                         contacts.rigid_contact_point1.numpy()[:n])
+        mask = pair & (np.linalg.norm(local - self.point, axis=1) <= self.radius)
+        normal = contacts.rigid_contact_normal.numpy()[:n]
+        if self.work_front is not None:
+            cosine = normal @ self.work_front
+            mask &= np.where(obj1, cosine, -cosine) >= np.cos(np.deg2rad(15.))
+        normal_load = np.maximum(-np.einsum("ij,ij->i", contacts.force.numpy()[:n, :3], normal), 0)
+        self.work_load.append(float(normal_load[mask].sum()))
+
+
 def play_recorded_controls(env, recorder, original, *, subdivision=1, stop_at_termination=True):
     """Run the supplied actuator tape at its source clock and record terminal events."""
     substeps = env.config.sim.substeps

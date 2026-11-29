@@ -23,32 +23,8 @@ from run_phase2_online_development import step
 from supermimic_research.artifacts import file_pin
 from supermimic_research.ego.contact_relations import tangent_path_metrics
 from supermimic_research.runtime.flash_multiref import scan_extents_m
-from supermimic_research.runtime.flash_quality import STATES,SolverRecorder,repeat_control_trajectory,world_tips
+from supermimic_research.runtime.flash_quality import FaceRecorder,STATES,SolverRecorder,repeat_control_trajectory,world_tips
 from supermimic_research.strict_json import write_json
-
-
-class FaceRecorder(SolverRecorder):
-    def __init__(self,env,point,radius):
-        super().__init__(env)
-        self.point=point
-        self.radius=radius
-        self.work_load=[]
-        self.work_support_ids=getattr(env,"wuji_work_support_ids",self.support_ids)
-        self.work_front=getattr(env,"wuji_work_front_normal",None)
-
-    def step(self,s0,s1,control,contacts,dt):
-        super().step(s0,s1,control,contacts,dt)
-        n=int(contacts.rigid_contact_count.numpy()[0])
-        a=contacts.rigid_contact_shape0.numpy()[:n];b=contacts.rigid_contact_shape1.numpy()[:n]
-        obj0=np.isin(a,self.object_ids);obj1=np.isin(b,self.object_ids)
-        pair=(obj0&np.isin(b,self.work_support_ids))|(obj1&np.isin(a,self.work_support_ids))
-        local=np.where(obj0[:,None],contacts.rigid_contact_point0.numpy()[:n],contacts.rigid_contact_point1.numpy()[:n])
-        mask=pair&(np.linalg.norm(local-self.point,axis=1)<=self.radius)
-        if self.work_front is not None:
-            cosine=contacts.rigid_contact_normal.numpy()[:n]@self.work_front
-            mask &= np.where(obj1,cosine,-cosine)>=np.cos(np.deg2rad(15.))
-        normal_load=np.maximum(-np.einsum("ij,ij->i",contacts.force.numpy()[:n,:3],contacts.rigid_contact_normal.numpy()[:n]),0)
-        self.work_load.append(float(normal_load[mask].sum()))
 
 
 def run(args):

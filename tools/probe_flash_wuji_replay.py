@@ -23,10 +23,10 @@ from flash_chord.training.checkpoint_metadata import checkpoint_config
 from supermimic_research.runtime.flash_quality import COMMANDS,STATES,SolverRecorder
 
 
-def rebuilt(parquet,checkpoint,condition=False,sim_profile=None,*,contact_capacity=None):
+def rebuilt(parquet,checkpoint,condition=False,sim_profile=None,*,contact_capacity=None,contact_cone=None,world_count=1):
     cfg=checkpoint_config(read_checkpoint_metadata(checkpoint))
     term=deepcopy(cfg['env']['termination'])
-    apply_evaluation_composition(cfg,world_count=1,reset_mode='explicit')
+    apply_evaluation_composition(cfg,world_count=world_count,reset_mode='explicit')
     cfg['env']['termination']=term
     from supermimic_research.runtime.phase2_contact import Hand12Carton6Config, apply_contact_profile
     hand_profile = f"{Hand12Carton6Config.__module__}.{Hand12Carton6Config.__name__}"
@@ -36,11 +36,13 @@ def rebuilt(parquet,checkpoint,condition=False,sim_profile=None,*,contact_capaci
         cfg['env']['sim']['_target_']='supermimic_research.runtime.flash_solver.WujiSimConfig'
     if contact_capacity is not None:
         cfg['env']['sim']['nconmax'] = contact_capacity
+    if contact_cone is not None:
+        cfg['env']['sim']['cone'] = contact_cone
     cfg=OmegaConf.create(cfg)
     ec=instantiate_typed(cfg.env,RLEnvConfig)
     setup=setup_scene(parquet=parquet,control_fps=30.,motion_speed=1.,source_frame_playback=True,
                       embodiment=instantiate_typed(cfg.embodiment,Embodiment),
-                      collision=instantiate_typed(cfg.collision,CollisionPolicy),world_count=1,
+                      collision=instantiate_typed(cfg.collision,CollisionPolicy),world_count=world_count,
                       include_support=cfg.scene.support,decompose_objects=cfg.scene.decompose_objects,
                       object_scale_min=cfg.scene.object_scale_min,object_scale_max=cfg.scene.object_scale_max,
                       contact_friction=cfg.scene.contact_friction,object_free_joint_damping=cfg.scene.object_free_joint_damping)
