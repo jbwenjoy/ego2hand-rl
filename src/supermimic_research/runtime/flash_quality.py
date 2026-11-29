@@ -150,7 +150,7 @@ class FaceRecorder(SolverRecorder):
         self.work_load.append(float(normal_load[mask].sum()))
 
 
-def play_recorded_controls(env, recorder, original, *, subdivision=1, stop_at_termination=True):
+def play_recorded_controls(env, recorder, original, *, subdivision=1, stop_at_termination=True, controller=None):
     """Run the supplied actuator tape at its source clock and record terminal events."""
     substeps = env.config.sim.substeps
     count = len(original["command_joint_f"])
@@ -160,6 +160,7 @@ def play_recorded_controls(env, recorder, original, *, subdivision=1, stop_at_te
         if (
             env.config.auto_reset or subdivision < 1 or not count or count % substeps
             or any(len(original["command_" + key]) != count for key in COMMANDS)
+            or (controller is not None and subdivision != 1)
         ):
             raise ValueError("Replay requires complete actuator frames and explicit-reset simulation")
         dt = env.sim_dt / subdivision
@@ -169,12 +170,16 @@ def play_recorded_controls(env, recorder, original, *, subdivision=1, stop_at_te
             env.timestep.assign(np.array([frame], dtype=np.int32))
             env.episode_step.assign(np.array([frame], dtype=np.int32))
             env.command.gather(env.timestep)
+            if controller is not None:
+                controller.prepare(frame, recorder)
             for tick in range(frame * substeps, (frame + 1) * substeps):
                 for key in COMMANDS:
                     getattr(env.control, key).assign(original["command_" + key][tick])
                 for repeat in range(subdivision):
                     state, successor = env.state_0, env.state_1
                     state.clear_forces()
+                    if controller is not None:
+                        controller.apply(state, env.control, original["command_joint_f"][tick])
                     env.solver.step(state, successor, env.control, env.contacts, dt)
                     now = data.time.numpy()
                     expected = previous + dt
@@ -203,10 +208,11 @@ def play_recorded_controls(env, recorder, original, *, subdivision=1, stop_at_te
     finally:
         recorder.close()
     trace = recorder.materialize()
-    for key in COMMANDS:
-        emitted = trace["command_" + key]
-        supplied = np.repeat(original["command_" + key], subdivision, axis=0)[:len(emitted)]
-        np.testing.assert_array_equal(emitted, supplied, err_msg=f"Replay changed actuator channel {key}")
+    if controller is None:
+        for key in COMMANDS:
+            emitted = trace["command_" + key]
+            supplied = np.repeat(original["command_" + key], subdivision, axis=0)[:len(emitted)]
+            np.testing.assert_array_equal(emitted, supplied, err_msg=f"Replay changed actuator channel {key}")
     return trace, events
 
 

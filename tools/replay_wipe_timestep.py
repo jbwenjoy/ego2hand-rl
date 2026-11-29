@@ -76,20 +76,25 @@ def run(factor, *, expect_exact=True, contact_capacity=None):
     (OUT/f"wipe_{factor}.json").write_text(json.dumps(physical,indent=2))
     print(factor,{k:v for k,v in physical.items() if k not in ("frames","config_termination")},flush=True)
 
-def run_corrected(*, expect_exact=True, contact_capacity=None, contact_cone=None, recorder_factory=FaceRecorder):
-    """Evaluate the archived phase-2 corrected command prefix and its reversal."""
+def corrected_inputs(legacy_root=Path(".")):
     fixture = read(Path(__file__).resolve().parents[1] / "configs/whiteboard_corrected_fixture.json")
     paths = {}
     for label, item in fixture.items():
-        path = Path(item["path"])
+        path = legacy_root / item["path"]
         if hashlib.sha256(path.read_bytes()).hexdigest() != item["sha256"]:
             raise ValueError(f"Frozen corrected whiteboard input changed: {path}")
         paths[label] = path
-    receipt = read(SRC / "result.json")
+    receipt = read(legacy_root / SRC / "result.json")
     actor, parquet = [Path(receipt[key]["path"]) for key in ("actor", "reference")]
     for path, key in ((actor, "actor"), (parquet, "reference")):
         if hashlib.sha256(path.read_bytes()).hexdigest() != receipt[key]["sha256"]:
             raise ValueError(f"Frozen whiteboard {key} changed")
+    return paths, actor, parquet
+
+
+def run_corrected(*, expect_exact=True, contact_capacity=None, contact_cone=None, recorder_factory=FaceRecorder):
+    """Evaluate the archived phase-2 corrected command prefix and its reversal."""
+    paths, actor, parquet = corrected_inputs()
     truth, _, frames = source_truth(parquet)
     overrides = {"contact_capacity": contact_capacity} if contact_capacity is not None else {}
     env = rebuilt(parquet, actor, True, contact_cone=contact_cone, **overrides)
