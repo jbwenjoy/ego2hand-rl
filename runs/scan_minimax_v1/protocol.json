@@ -1,0 +1,17 @@
+{
+  "selector_sha256": "901fd305f09df3971daf9af5dec10cdf7644f2be55da8303f1b4f5b6a5ca36ec",
+  "objects": [
+    "G19_3",
+    "G09_1",
+    "G21_2"
+  ],
+  "development": "G19_3",
+  "validation": [
+    "G09_1",
+    "G21_2"
+  ],
+  "validation_subject": 3,
+  "windows": "first and last 6 intervals, detached >=30 mm and source peak <=5 mm/5 deg; if window fails check contiguous endpoint up to 6 intervals, minimum 3; flag shortened and simulate full 0.2s",
+  "decision": "per-object max over synthetic poses of max(peak_mm/5, peak_deg/5), then fewer parts",
+  "default_policy": "keep previous until validated on both phases"
+}
