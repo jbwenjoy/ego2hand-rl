@@ -26,11 +26,11 @@ class Layout:
 
 @dataclass(frozen=True)
 class Binding:
-    wrist_pos: slice
-    wrist_dof: slice
+    wrist_pos: slice | None
+    wrist_dof: slice | None
     object_pos: slice
     object_dof: slice
-    wrist_body: int
+    wrist_body: int | None
     object_body: int
     finger_q: np.ndarray
     finger_v: np.ndarray
@@ -38,6 +38,7 @@ class Binding:
     table_geom: int
     object_geoms: np.ndarray
     tip_sites: list[int]
+    hand_geoms: np.ndarray | None = None
 
 
 @dataclass(frozen=True)

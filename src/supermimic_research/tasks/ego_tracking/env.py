@@ -11,7 +11,7 @@ from rsl_rl.env import VecEnv
 from tensordict import TensorDict
 
 from .reference import Reference
-from .warp_sim import WarpContacts, make_sim
+from .warp_sim import WarpContacts, WarpStepGuard, make_sim
 
 
 @dataclass(frozen=True)
@@ -72,6 +72,7 @@ class TrackingEnv(VecEnv):
         self.binding = ref.binding
         self.sim = make_sim(self.model, worlds, device, cfg.nconmax, cfg.njmax)
         self.contacts = WarpContacts(self.sim, self.binding)
+        self.step_guard = WarpStepGuard(self.sim)
         self.rng = torch.Generator(device=device).manual_seed(seed)
         self.episode_length_buf = torch.zeros(worlds, dtype=torch.long, device=device)
         self.slot = torch.zeros_like(self.episode_length_buf)
@@ -92,12 +93,14 @@ class TrackingEnv(VecEnv):
         self.finger_q = self.binding.finger_q.tolist()
         self.finger_v = self.binding.finger_v.tolist()
         self.limits = self._array(self.binding.finger_range)
+        self.joint_range = self._array(self.model.jnt_range[self.model.actuator_trnid[:, 0]])
         gravity = self._array(self.model.opt.gravity)
         self.up = -gravity / gravity.norm()
         self.weight = self.model.body_mass[self.binding.object_body] * float(gravity.norm())
         self.gravity_force = -float(self.model.body_subtreemass[self.binding.wrist_body]) * gravity
         self.substep_ctrl = torch.empty((ref.substeps, self.model.nu), device=device) if record else None
         self.substep_wrist = torch.empty((ref.substeps, 6), device=device) if record else None
+        self.substep_contacts = torch.empty((ref.substeps, 6), device=device) if record else None
         self.reset(self.world_ids)
 
     @property
@@ -110,6 +113,7 @@ class TrackingEnv(VecEnv):
     def reset(self, ids: torch.Tensor) -> None:
         count = ids.numel()
         self.sim.reset(ids)
+        self.step_guard.reset(ids)
         self.slot[ids] = torch.randint(len(self.lengths), (count,), device=self.device, generator=self.rng)
         slot = self.slot[ids]
         self.frame[ids] = 0
@@ -132,6 +136,7 @@ class TrackingEnv(VecEnv):
         self.episode_length_buf[ids] = 0
         self.action[ids] = 0.0
         self.sim.forward()
+        self.contacts.check_capacity()
 
     def get_observations(self) -> TensorDict:
         bind = self.binding
@@ -197,10 +202,16 @@ class TrackingEnv(VecEnv):
             if self.record:
                 self.substep_ctrl[substep].copy_(ctrl[0])
                 self.substep_wrist[substep].copy_(wrench[0])
-            self.sim.step()
-        self.contacts.check_capacity()
+            self.step_guard.step()
+            if self.record:
+                self.substep_contacts[substep, :5].copy_(self.contacts.measure()[0, :5])
+                q = self.data.qpos[0, self.finger_q]
+                outside = (self.joint_range[:, 0] - q).maximum(q - self.joint_range[:, 1])
+                self.substep_contacts[substep, 5] = outside.amax().clamp_min(0)
+        self.step_guard.verify()
         load = self.contacts.measure().clone()
         self.sim.forward()
+        self.contacts.check_capacity()
         return load
 
     def step(self, actions: torch.Tensor) -> tuple[TensorDict, torch.Tensor, torch.Tensor, dict]:

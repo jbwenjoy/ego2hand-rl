@@ -20,6 +20,10 @@ from .env import TrackingCfg, TrackingEnv
 from .reference import Reference, member_pin
 
 
+POLICY_INTERFACE = "wuji_float_wrist_residual.v1"
+TRAINING_INTERFACE = "wuji_float_wrist_ppo.v1"
+
+
 @dataclass(frozen=True)
 class TrainCfg:
     task: TrackingCfg = field(default_factory=TrackingCfg)
@@ -80,9 +84,11 @@ def train(references: list[Reference], cfg: TrainCfg, output: Path, device: str,
         old_cfg = {**previous["config"], "iterations": cfg.iterations}
         if (
             previous["schema"] != "ego2hand.ppo.v1" or previous["references"] != identity
-            or old_cfg != asdict(cfg) or previous["versions"] != versions or previous["code"] != code
+            or previous.get("policy_interface", POLICY_INTERFACE) != POLICY_INTERFACE
+            or previous.get("training_interface", TRAINING_INTERFACE) != TRAINING_INTERFACE
+            or old_cfg != asdict(cfg) or previous["versions"] != versions
         ):
-            raise ValueError("PPO continuation requires the same reference bank, configuration, code and stack")
+            raise ValueError("PPO continuation requires the same reference bank, training interface, configuration and stack")
     start = time.perf_counter()
     seed = cfg.seed + (previous["completed_iterations"] if previous else 0)
     torch.manual_seed(seed)
@@ -102,7 +108,9 @@ def train(references: list[Reference], cfg: TrainCfg, output: Path, device: str,
         raise RuntimeError("Source exposure does not match the collected environment steps")
     completed = cfg.iterations + (previous["completed_iterations"] if previous else 0)
     report = dict(
-        schema="ego2hand.ppo.v1", references=identity, config=asdict(cfg), versions=versions, code=code, device=device,
+        schema="ego2hand.ppo.v1", policy_interface=POLICY_INTERFACE, training_interface=TRAINING_INTERFACE,
+        references=identity,
+        config=asdict(cfg), versions=versions, code=code, device=device,
         completed_iterations=completed, environment_steps=expected, per_reference_steps=per_reference,
         initialization_s=before - start, learning_s=end - before, elapsed_s=time.perf_counter() - start,
         continuation_from=str(resume.resolve()) if resume else None, model=member_pin(output / "model.pt"),
@@ -115,9 +123,14 @@ def train(references: list[Reference], cfg: TrainCfg, output: Path, device: str,
 def infer(reference: Reference, output: Path, device: str, run: Path | None, config: TrainCfg | None) -> dict:
     start = time.perf_counter()
     receipt = json.loads((run / "run.json").read_bytes()) if run else None
-    if receipt and (receipt["schema"] != "ego2hand.ppo.v1" or receipt["code"] != _code()
-                    or receipt["versions"] != _versions()):
-        raise ValueError("Checkpoint requires the same code and dependency versions")
+    # The original v1 receipts used this interface before labelling it explicitly.
+    # Code hashes are provenance. Changes to learning or action semantics need new interfaces.
+    if receipt and (
+        receipt["schema"] != "ego2hand.ppo.v1"
+        or receipt.get("policy_interface", POLICY_INTERFACE) != POLICY_INTERFACE
+        or receipt["versions"] != _versions()
+    ):
+        raise ValueError("Checkpoint policy interface or dependency versions do not match")
     cfg = TrainCfg.from_values(receipt["config"]) if receipt else config or TrainCfg()
     env = TrackingEnv([reference], 1, device, cfg.task, seed=cfg.seed, training=False, record=True)
     policy = None
@@ -128,32 +141,40 @@ def infer(reference: Reference, output: Path, device: str, run: Path | None, con
     data = env.data
 
     def state():
-        return data.qpos[0].cpu().numpy().copy(), data.qvel[0].cpu().numpy().copy()
+        return (
+            data.qpos[0].cpu().numpy().copy(), data.qvel[0].cpu().numpy().copy(),
+            data.site_xpos[0, reference.binding.tip_sites].cpu().numpy().copy(),
+        )
 
     initial_ctrl = data.ctrl[0].cpu().numpy().copy()
-    positions, velocities = [], []
-    controls, wrenches = [], []
+    positions, velocities, tips = [], [], []
+    controls, wrenches, contacts = [], [], []
     obs = env.get_observations()
     failed = False
     for _ in range(len(reference.frames) - 1):
-        qpos, qvel = state()
+        qpos, qvel, tip = state()
         positions.append(qpos)
         velocities.append(qvel)
+        tips.append(tip)
         action = policy(obs) if policy else torch.zeros_like(env.action)
         obs, _, done, info = env.step(action)
         controls.append(env.substep_ctrl.cpu().numpy().copy())
         wrenches.append(env.substep_wrist.cpu().numpy().copy())
+        substep_contacts = env.substep_contacts.cpu().numpy().astype(np.float64)
+        contacts.append(np.r_[substep_contacts[:, :2].mean(axis=0), substep_contacts[:, 2:].max(axis=0)])
         if bool(done[0]):
             failed = bool(info["failed"][0])
             break
-    qpos, qvel = state()
+    qpos, qvel, tip = state()
     positions.append(qpos)
     velocities.append(qvel)
+    tips.append(tip)
     output.mkdir(parents=True, exist_ok=False)
     np.savez_compressed(
         output / "controls.npz", qpos=np.stack(positions), qvel=np.stack(velocities), initial_ctrl=initial_ctrl,
         frame_end=np.arange(len(positions)) * reference.substeps, ctrl=np.concatenate(controls), wrist=np.concatenate(wrenches),
     )
+    np.savez_compressed(output / "observed.npz", tips=np.stack(tips), contacts=np.stack(contacts))
     report = dict(
         schema="ego2hand.controls.v1", reference=reference.identity, frames=len(positions),
         stop_reason="object_tracking" if failed else "source_end", source_end_frame=int(reference.frames[len(positions) - 1]),
@@ -161,7 +182,8 @@ def infer(reference: Reference, output: Path, device: str, run: Path | None, con
         reference_seen_in_training=reference.identity in receipt["references"] if receipt else None,
         backend="warp", device=device, nconmax=cfg.task.nconmax, njmax=cfg.task.njmax,
         versions=_versions(), elapsed_s=time.perf_counter() - start,
-        controls=member_pin(output / "controls.npz"),
+        policy_interface=POLICY_INTERFACE, code=_code(),
+        controls=member_pin(output / "controls.npz"), observed=member_pin(output / "observed.npz"),
     )
     write_json(output / "rollout.json", report)
     return report
