@@ -1,1 +1,0 @@
-"""MugHang task package."""

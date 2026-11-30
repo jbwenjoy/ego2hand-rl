@@ -3,44 +3,30 @@ requires = ["setuptools>=69", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "supermimic-research"
-version = "0.1.0"
-description = "Shared Wuji Hand2 SuperMimic and contact-dynamics research runtime"
+name = "ego2hand-rl"
+version = "0.2.0"
+description = "Train and replay dexterous demonstration tracking policies in MuJoCo Warp"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-dependencies = ["numpy>=2,<2.5"]
+dependencies = ["numpy>=2,<2.5", "mujoco==3.11.0", "scipy>=1.15,<2"]
 
 [project.optional-dependencies]
 retarget = ["wuji-sdk==2026.11.23"]
-learning = ["torch>=2.7"]
-native = ["mujoco~=3.11.0"]
-mechanics = ["mujoco~=3.11.0", "scipy>=1.13,<2"]
-assets = ["mujoco~=3.11.0", "scipy>=1.13,<2", "trimesh==4.11.2", "coacd==1.0.14", "matplotlib>=3.8"]
-tracking = [
+test = ["pytest>=8,<10"]
+train = [
     "mjlab==1.6.0",
-    "mujoco==3.11.0",
     "mujoco-warp==3.11.0",
     "rsl-rl-lib==5.4.2",
-    "scipy>=1.15,<2",
     "torch==2.11.0",
     "warp-lang==1.17.0",
 ]
 
 [project.scripts]
-supermimic-research = "supermimic_research.cli:main"
-ego2hand = "supermimic_research.tasks.ego_tracking.cli:main"
+ego2hand = "ego2hand_rl.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-
-[tool.setuptools.package-data]
-dex_supermimic = [
-  "tasks/pen_spin/data/recipe/*.json",
-  "tasks/pen_spin/LICENSE",
-  "tasks/pen_spin/NOTICE",
-  "tasks/dex_reorient/LICENSE",
-  "tasks/dex_reorient/NOTICE",
-]
+include = ["ego2hand_rl*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

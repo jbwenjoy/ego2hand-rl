@@ -1,25 +1,9 @@
-# Repository scope
+# ego2hand-rl
 
-This is the development home for the Wuji Hand2 SuperMimic + CHORD research.
-Make shared implementation changes in `src/`; express experiment differences
-as configurations. Do not create another top-level study directory in
-`D:/workspace` for ordinary iterations.
+共享实现放在 `src/ego2hand_rl`。模型和场景绑定属于 `assets`，参考数据适配属于 `data`，物理步进和回放属于 `envs`，观测、奖励和终止属于 `tasks`，训练器和检查点属于 `rl`。用任务注册和配置接入新任务。
 
-`archive/` contains historical source snapshots and provenance. Preserve their
-bytes. They are reference material, not additional implementations to patch.
-Large datasets, checkpoints, simulator assets and environments stay outside Git
-and are located through the artifact registry. Never silently change a frozen
-experiment's data, source pins, physics, split, or reported validation scope.
+实验产物、数据集、策略权重和大资产保留在 Git 之外。使用明确的输入路径或带摘要的可移动包。冻结实验的输入、配置、摘要和评价口径需要保留。
 
-Current legacy training and evaluation processes may still use original paths.
-Do not move, rewrite, replace with junctions, or uninstall those dependencies.
-New runtime code must use package imports and explicit artifact paths rather
-than `D:/workspace/<study>` imports or sibling-directory discovery.
+重构前的研究代码可从 Git 中的 `research-before-framework` 或提交 `68a5aa1` 检出。操作研究快照时使用独立工作树。原始 `main` 工作区可能正在供其他实验使用。
 
-No GPU performance changes are part of the initial consolidation. Verify
-numerical behavior and provenance first. Later performance changes should be
-measured on the same data and update budget, with geometry/gradient checks and
-scientific limitations retained.
-
-Continue routine authorized, reversible work without adding approval gates.
-Never send external messages or publish/push a repository without user scope.
+执行与改动范围匹配的测试。仅在用户已授权时推送或发布。

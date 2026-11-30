@@ -1,1 +1,0 @@
-"""Square task package."""

@@ -1,7 +1,0 @@
-{
-  "scope": "Source-only development screening. Previously inspected acquisitions are development data. Provisional geometric thresholds propose windows for visual review; a detected window is not a successful robot motion.",
-  "regrasp": {"windows_frames":[15,24,36],"min_bottom_clearance_m":0.015,"near_tip_m":0.010,"far_tip_m":0.018,"minimum_hand_object_near_fraction":0.8,"relative_rotation_deg":15,"relative_translation_m":0.008,"endpoint_frames":3},
-  "wiping": {"window_frames":32,"near_support_band_m":0.015,"minimum_near_fraction":0.75,"minimum_tangential_path_m":0.08,"review_tools":["G06_4","G05_4","G21_4"]},
-  "review": "Inspect original ego frames or video and object-relative motion. For regrasp require credible digit exchange and continued hand support. For wiping require that the working face moves along an identified target surface while held, with tangential progress. A moving tool near a plane, simulated affordance gesture in air, generic object repositioning or the presence of an eraser are insufficient. Distinguish elastic tool geometry and identify a rigid approximation explicitly.",
-  "split": "Do not use physical rollout or adaptation outcomes to select clips. Group by source recording and participant; separate the development pool, same-skill independent captures, and whole-skill holdout. Freeze the manifest and metrics before testing."
-}

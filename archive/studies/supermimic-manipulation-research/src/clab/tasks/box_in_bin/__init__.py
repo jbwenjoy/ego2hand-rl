@@ -1,1 +1,0 @@
-"""BoxInBin task package."""

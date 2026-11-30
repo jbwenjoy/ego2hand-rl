@@ -1,5 +1,5 @@
 .venv/
-.venv-assets/
+.venv-*/
 .uv-python/
 .uv-cache/
 .cache/
@@ -11,7 +11,6 @@ __pycache__/
 .coverage
 build/
 dist/
-paths.local.toml
 /data/
 /runs/
 /checkpoints/
@@ -24,8 +23,3 @@ paths.local.toml
 *.mp4
 *.gif
 MUJOCO_LOG.TXT
-src/dex_supermimic/tasks/pen_spin/data/rawdata/
-
-# Large numeric probe logs remain local; committed manifests pin both paths/SHA.
-/provenance/mug_native_projection/projection/*_proposals.jsonl
-/provenance/mug_native_projection/acceleration/*_proposals.jsonl

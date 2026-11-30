@@ -1,1 +1,0 @@
-"""Drawer task package."""
