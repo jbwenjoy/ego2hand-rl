@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 from pathlib import Path
 import time
@@ -41,19 +41,21 @@ def train(references: list[Reference], cfg: TrainCfg, output: Path, device: str,
     previous = None
     if resume:
         previous = json.loads((resume / "run.json").read_bytes())
-        old_cfg = {**previous["config"], "iterations": cfg.iterations}
         if (
             previous["schema"] != "ego2hand.ppo.v1" or previous["references"] != identity
             or previous.get("task", "tracking") != task.name
             or previous.get("policy_interface", task.policy_interface) != task.policy_interface
             or previous.get("training_interface", TRAINING_INTERFACE) != TRAINING_INTERFACE
-            or old_cfg != asdict(cfg) or previous["versions"] != versions
+            or previous["versions"] != versions
+            or replace(TrainCfg.from_values(previous["config"], task), iterations=cfg.iterations) != cfg
         ):
             raise ValueError("PPO continuation requires the same reference bank, training interface, configuration and stack")
     start = time.perf_counter()
     seed = cfg.seed + (previous["completed_iterations"] if previous else 0)
     torch.manual_seed(seed)
     env = task.make_env(references, cfg.worlds, device, cfg.task, seed=seed, training=True)
+    if previous and "environment_progress" in previous:
+        env.restore_progress(previous["environment_progress"])
     output.mkdir(parents=True, exist_ok=False)
     runner = ppo_runner(env, cfg, output, device)
     if previous:
@@ -76,5 +78,8 @@ def train(references: list[Reference], cfg: TrainCfg, output: Path, device: str,
         initialization_s=before - start, learning_s=end - before, elapsed_s=time.perf_counter() - start,
         continuation_from=str(resume.resolve()) if resume else None, model=member_pin(output / "model.pt"),
     )
+    progress = getattr(env, "progress_state", lambda: None)()
+    if progress is not None:
+        report["environment_progress"] = progress
     write_json(output / "run.json", report)
     return report

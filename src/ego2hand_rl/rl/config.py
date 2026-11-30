@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 import tomllib
@@ -39,6 +40,13 @@ class TrainCfg(RolloutCfg):
             raise ValueError("Require a positive learning rate and a rollout divisible into four minibatches")
 
 
-def load_train_cfg(path: Path, task: TaskSpec | None = None) -> TrainCfg:
+def training_values(path: Path | None, task: TaskSpec, algorithm: str) -> dict:
+    if path is None:
+        return deepcopy(dict(task.training_defaults.get(algorithm, {})))
     with path.open("rb") as stream:
-        return TrainCfg.from_values(tomllib.load(stream), task)
+        return tomllib.load(stream)
+
+
+def load_train_cfg(path: Path | None = None, task: TaskSpec | None = None) -> TrainCfg:
+    task = task or get_task()
+    return TrainCfg.from_values(training_values(path, task, "ppo"), task)

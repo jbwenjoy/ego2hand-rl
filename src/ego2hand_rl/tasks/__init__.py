@@ -1,6 +1,7 @@
 """Task definitions and entry points for downstream tasks."""
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from importlib.metadata import entry_points
 from typing import Callable
 
@@ -11,6 +12,7 @@ class TaskSpec:
     config_type: type
     make_env: Callable
     policy_interface: str
+    training_defaults: Mapping[str, Mapping] = field(default_factory=dict)
 
 
 def task_names() -> tuple[str, ...]:

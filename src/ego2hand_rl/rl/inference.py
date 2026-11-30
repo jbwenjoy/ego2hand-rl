@@ -11,7 +11,7 @@ import torch
 
 from ego2hand_rl.data.reference import Reference
 from ego2hand_rl.rl.checkpoints import load_checkpoint, source_hashes, stack_versions
-from ego2hand_rl.rl.config import TrainCfg
+from ego2hand_rl.rl.config import TrainCfg, load_train_cfg
 from ego2hand_rl.rl.ppo import ppo_runner
 from ego2hand_rl.tasks import TaskSpec, get_task
 from ego2hand_rl.utils.artifacts import member_pin
@@ -43,7 +43,7 @@ def infer(reference: Reference, output: Path, device: str, run: Path | None, con
         cfg = TrainCfg.from_values(receipt["config"], task)
         agent = "ppo"
     else:
-        cfg = config or TrainCfg(task=task.config_type())
+        cfg = config or load_train_cfg(task=task)
     env = task.make_env([reference], 1, device, cfg.task, seed=cfg.seed, training=False, record=True)
     policy = None
     if receipt:

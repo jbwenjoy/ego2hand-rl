@@ -1,0 +1,24 @@
+[task.rewards]
+position = 2.0
+orientation = 1.0
+support = 1.0
+action_cost = 0.02
+action_rate_cost = 0.02
+failure_cost = 1.0
+
+# Sample a narrower section before expanding reset positions and adding first-frame starts.
+[[task.curriculum.stages]]
+random_start_fraction = 1.0
+start_progress = [0.4, 0.6]
+min_episodes = 32
+success_rate = 0.8
+
+[[task.curriculum.stages]]
+random_start_fraction = 0.75
+start_progress = [0.2, 0.8]
+min_episodes = 32
+success_rate = 0.8
+
+[[task.curriculum.stages]]
+random_start_fraction = 0.5
+start_progress = [0.0, 1.0]

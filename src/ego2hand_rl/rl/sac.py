@@ -7,14 +7,13 @@ from importlib.metadata import version
 import json
 from pathlib import Path
 import time
-import tomllib
 
 import torch
 from tensordict import TensorDict
 
 from ego2hand_rl.data.reference import Reference
 from ego2hand_rl.rl.checkpoints import load_checkpoint, source_hashes, stack_versions
-from ego2hand_rl.rl.config import RolloutCfg
+from ego2hand_rl.rl.config import RolloutCfg, training_values
 from ego2hand_rl.rl.imagination import ImaginationCfg
 from ego2hand_rl.tasks import TaskSpec, get_task
 from ego2hand_rl.utils.artifacts import member_pin, verify_file_pin
@@ -60,9 +59,9 @@ class SacCfg(RolloutCfg):
             raise ValueError("Replay cannot hold the world-model history")
 
 
-def load_sac_cfg(path: Path, task: TaskSpec | None = None) -> SacCfg:
-    with path.open("rb") as stream:
-        return SacCfg.from_values(tomllib.load(stream), task)
+def load_sac_cfg(path: Path | None = None, task: TaskSpec | None = None) -> SacCfg:
+    task = task or get_task()
+    return SacCfg.from_values(training_values(path, task, "sac"), task)
 
 
 def sac_runner(env, cfg: SacCfg, folder: Path | None, device: str):
@@ -220,5 +219,8 @@ def train_sac(
     )
     if cfg.imagination:
         report["imagination"] = runner.alg.imagination_metrics()
+    progress = getattr(env, "progress_state", lambda: None)()
+    if progress is not None:
+        report["environment_progress"] = progress
     write_json(output / "run.json", report)
     return report

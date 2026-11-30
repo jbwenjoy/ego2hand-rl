@@ -34,7 +34,7 @@ ego2hand infer --reference data/demo-reference --run runs/demo/ppo \
 ego2hand replay runs/demo/rollout --reference data/demo-reference --out runs/demo/replay
 ```
 
-实际训练可换成 `configs/ego_tracking_ppo.toml` 和 `--device cuda:0`，并重复传入 `--reference` 组成共享场景和时钟的参考组。推理从源首帧开始。回放从首帧只读取实际下发的腕指控制。物体通过求解器中的重力和接触运动。
+实际训练可省略 `--config`，由任务和算法选择默认配置，或传入自己的 TOML。重复传入 `--reference` 可组成共享场景和时钟的参考组。推理从源首帧开始。回放从首帧只读取实际下发的腕指控制。物体通过求解器中的重力和接触运动。
 
 仅做数据准备或原生回放时安装基础包即可。`ego2hand replay --engine native` 可在 Windows 上运行。环境、数据和训练产物放在 Git 工作树之外或忽略的本地目录。
 

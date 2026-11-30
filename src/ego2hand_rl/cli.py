@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     train.add_argument("--task", default="tracking")
     train.add_argument("--algorithm", choices=("ppo", "sac"))
     train.add_argument("--reference", action="append", type=Path, required=True)
-    train.add_argument("--config", type=Path, required=True)
+    train.add_argument("--config", type=Path, help="Training TOML. Defaults to the task's selected algorithm configuration.")
     train.add_argument("--resume", type=Path)
     train.add_argument("--device", default="cuda:0")
     train.add_argument("--out", type=Path, required=True)

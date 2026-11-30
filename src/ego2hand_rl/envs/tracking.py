@@ -10,6 +10,7 @@ from rsl_rl.env import VecEnv
 from tensordict import TensorDict
 
 from ego2hand_rl.data.reference import Reference
+from ego2hand_rl.envs.curriculum import CurriculumCfg, ResetCurriculum
 from ego2hand_rl.envs.warp import WarpContacts, WarpStepGuard, make_sim
 from ego2hand_rl.utils.tensors import restore, snapshot
 
@@ -33,6 +34,7 @@ class TrackingEnv(VecEnv):
     def __init__(
         self, references: list[Reference], worlds: int, device: str, cfg,
         *, seed: int, training: bool, observe, evaluate, record: bool = False,
+        curriculum: CurriculumCfg | None = None,
     ):
         if not references or worlds < 1 or (record and (worlds != 1 or len(references) != 1 or training)):
             raise ValueError("Recording requires a one-world, one-reference evaluation")
@@ -47,6 +49,8 @@ class TrackingEnv(VecEnv):
         self.num_envs, self.device, self.cfg = worlds, device, cfg
         self.training, self.record = training, record
         self.observe, self.evaluate = observe, evaluate
+        self.curriculum = ResetCurriculum(curriculum, worlds, device) if training and curriculum else None
+        self.episode_reward_sums: dict[str, torch.Tensor] = {}
         self.common_step_counter = 0
         self.max_episode_length = max(len(x.frames) for x in references) - 1
         self.model = mujoco.MjModel.from_binary_path(str(ref.model_path))
@@ -93,13 +97,26 @@ class TrackingEnv(VecEnv):
         return torch.as_tensor(data, dtype=torch.float32, device=self.device)
 
     def continuation_state(self) -> dict:
-        return dict(
+        state = dict(
             physics=snapshot(self.data, _SIM_STATE), environment=snapshot(self, _ENV_STATE),
             environment_rng=self.rng.get_state(), control_intervals=self.common_step_counter,
             physics_substeps=self.step_guard.substep,
         )
+        state["episode_reward_sums"] = {name: value.detach().cpu().clone()
+                                        for name, value in self.episode_reward_sums.items()}
+        if self.curriculum is not None:
+            state["reset_curriculum"] = self.curriculum.state_dict()
+        return state
 
     def restore_continuation(self, state: dict) -> None:
+        saved_sums = state.get("episode_reward_sums", {})
+        if any(not isinstance(value, torch.Tensor) or value.shape != self.episode_length_buf.shape
+               or not value.is_floating_point() for value in saved_sums.values()):
+            raise ValueError("Checkpoint contains invalid per-world reward sums")
+        saved_course = state.get("reset_curriculum")
+        if (self.curriculum is None) != (saved_course is None):
+            raise ValueError("Checkpoint reset curriculum differs from the environment")
+
         physics = state["physics"]
         restore(self.data, _SIM_STATE, physics)
         restore(self, _ENV_STATE, state["environment"])
@@ -109,6 +126,30 @@ class TrackingEnv(VecEnv):
         self.sim.forward()
         self.data.qacc_warmstart.copy_(physics["qacc_warmstart"])
         self.step_guard.reset(self.world_ids)
+        self.episode_reward_sums = {name: value.to(self.device, copy=True) for name, value in saved_sums.items()}
+        if self.curriculum is not None:
+            self.curriculum.load_state_dict(saved_course)
+
+    def progress_state(self) -> dict | None:
+        if self.curriculum is not None:
+            return {"reset_curriculum": self.curriculum.progress()}
+        return None
+
+    def restore_progress(self, state: dict) -> None:
+        """Restore the course for a new collection segment with fresh episodes."""
+        if self.curriculum is None:
+            raise ValueError("Checkpoint requires a reset curriculum")
+        self.curriculum.restore_progress(state["reset_curriculum"])
+        self.reset(self.world_ids)
+
+    def _accumulate_rewards(self, terms: dict) -> None:
+        for name, value in terms.items():
+            if not isinstance(value, torch.Tensor) or value.shape != self.episode_length_buf.shape:
+                raise ValueError(f"Reward term {name} must contain one contribution per world")
+            if name not in self.episode_reward_sums:
+                with torch.inference_mode(False):
+                    self.episode_reward_sums[name] = torch.zeros_like(value)
+            self.episode_reward_sums[name].add_(value.detach())
 
     def reset(self, ids: torch.Tensor) -> None:
         count = ids.numel()
@@ -117,7 +158,9 @@ class TrackingEnv(VecEnv):
         self.slot[ids] = torch.randint(len(self.lengths), (count,), device=self.device, generator=self.rng)
         slot = self.slot[ids]
         self.frame[ids] = 0
-        if self.training and self.cfg.random_start_fraction > 0:
+        if self.curriculum is not None:
+            self.frame[ids] = self.curriculum.sample_frames(ids, self.lengths[slot] - 1, self.rng)
+        elif self.training and self.cfg.random_start_fraction > 0:
             starts = torch.rand(count, device=self.device, generator=self.rng) < self.cfg.random_start_fraction
             frame = (torch.rand(count, device=self.device, generator=self.rng) * (self.lengths[slot] - 1)).long()
             self.frame[ids] = torch.where(starts, frame, 0)
@@ -134,6 +177,8 @@ class TrackingEnv(VecEnv):
         self.data.ctrl[ids] = torch.where(advanced, self.finger_ref[ref_id], self.initial_ctrl[slot])
         self.data.qfrc_applied[ids] = 0.0
         self.episode_length_buf[ids] = 0
+        for total in self.episode_reward_sums.values():
+            total[ids] = 0
         self.action[ids] = 0.0
         self.sim.forward()
         self.contacts.check_capacity()
@@ -208,6 +253,13 @@ class TrackingEnv(VecEnv):
         state_ok = torch.isfinite(self.data.qpos).all(dim=-1) & torch.isfinite(self.data.qvel).all(dim=-1)
         if not bool(state_ok.all()):
             raise RuntimeError("A simulated world became non-finite")
+        log = dict(log)
+        terms = log.pop("reward_terms", {})
+        support = log.pop("airborne_support", None)
+        if self.training:
+            self._accumulate_rewards(terms)
+        if self.curriculum is not None:
+            self.curriculum.record_support(support)
         terminated = failed | (self.frame == self.lengths[self.slot] - 1)
         # Natural source end and tracking failure are terminal. No artificial time cutoff is used.
         final_obs = self.get_observations()
@@ -216,8 +268,14 @@ class TrackingEnv(VecEnv):
             "log": log,
         }
         if self.training and bool(terminated.any()):
+            log["Episode/source_complete"] = (~failed[terminated]).float()
+            log.update({f"EpisodeReward/{name}": total[terminated] for name, total in self.episode_reward_sums.items()})
+            if self.curriculum is not None:
+                log.update(self.curriculum.complete(terminated, failed))
             self.reset(self.world_ids[terminated])
             obs = self.get_observations()
         else:
             obs = final_obs
+        if self.curriculum is not None:
+            log["Curriculum/stage"] = self.curriculum.stage
         return obs, reward, terminated, extras
