@@ -5,7 +5,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from ego2hand_rl.rl.imagination import ObservationDynamics, imagined_loss
+from ego2hand_rl.rl.algorithms.imagination import ObservationDynamics, imagined_loss
 
 
 def test_sequence_loss_ignores_transitions_after_done():

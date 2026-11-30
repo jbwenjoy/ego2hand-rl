@@ -1,0 +1,21 @@
+seed = 42
+worlds = 128
+steps_per_world = 24
+iterations = 160
+learning_rate = 0.0003
+
+[experiment]
+scene = "wuji_hand2_cube.toml"
+backend = "warp"
+nconmax = 128
+njmax = 384
+
+[task]
+horizon = 96
+hold_steps = 5
+action_scale_rad = 0.35
+goal_min_rad = 0.30
+goal_max_rad = 0.70
+success_rad = 0.15
+drop_distance_m = 0.08
+drop_height_m = 0.045

@@ -13,7 +13,7 @@ import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from ego2hand_rl.assets.scene import Binding, Layout, bind, load_scene
+from ego2hand_rl.assets.scenes.mujoco import Binding, Layout, bind, load_scene
 from ego2hand_rl.data.controls import Controls, read_controls
 from ego2hand_rl.data.reference import Reference, load_arrays
 from ego2hand_rl.envs.replay import metrics, record_replay, rms

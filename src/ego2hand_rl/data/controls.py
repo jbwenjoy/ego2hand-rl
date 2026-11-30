@@ -8,7 +8,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from ego2hand_rl.data.reference import load_arrays
+from ego2hand_rl.data.trajectory import load_arrays
 
 
 @dataclass(frozen=True)

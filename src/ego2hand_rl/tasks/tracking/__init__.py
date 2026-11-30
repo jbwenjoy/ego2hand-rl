@@ -6,9 +6,10 @@ from math import isfinite
 import torch
 from mjlab.utils.lab_api.math import axis_angle_from_quat, quat_conjugate, quat_mul
 
-from ego2hand_rl.envs.curriculum import CurriculumCfg
-from ego2hand_rl.envs.tracking import TrackingEnv
 from ego2hand_rl.tasks import TaskSpec
+
+from .curriculum import CurriculumCfg
+from .environment import TrackingEnv
 
 
 @dataclass(frozen=True)
@@ -64,24 +65,23 @@ class TrackingCfg:
 
 
 def observations(env) -> torch.Tensor:
-    bind = env.binding
     index = env.offsets[env.slot] + env.frame
     goal = index + (env.frame < env.lengths[env.slot] - 1)
-    wrist = env.data.qpos[:, bind.wrist_pos]
-    obj = env.data.qpos[:, bind.object_pos]
+    measured = env.read_state()
+    wrist, obj = measured.wrist_pose, measured.object_pose
     wrist_goal, object_goal = env.wrist_ref[goal], env.object_ref[goal]
     state = torch.cat(
         (
             env.frame[:, None] / (env.lengths[env.slot, None] - 1),
-            env.data.qpos[:, env.finger_q], env.data.qvel[:, env.finger_v],
-            env.finger_ref[goal] - env.data.qpos[:, env.finger_q],
+            measured.finger_position, measured.finger_velocity,
+            env.finger_ref[goal] - measured.finger_position,
             wrist_goal[:, :3] - wrist[:, :3],
             axis_angle_from_quat(quat_mul(wrist_goal[:, 3:], quat_conjugate(wrist[:, 3:]))),
             obj[:, :3] - wrist[:, :3],
             axis_angle_from_quat(quat_mul(obj[:, 3:], quat_conjugate(wrist[:, 3:]))),
             object_goal[:, :3] - obj[:, :3],
             axis_angle_from_quat(quat_mul(object_goal[:, 3:], quat_conjugate(obj[:, 3:]))),
-            env.data.qvel[:, bind.wrist_dof], env.data.qvel[:, bind.object_dof], env.action,
+            measured.wrist_velocity, measured.object_velocity, env.action,
         ),
         dim=-1,
     )
@@ -90,7 +90,7 @@ def observations(env) -> torch.Tensor:
 
 def evaluate(env, actions, rate, load):
     index = env.offsets[env.slot] + env.frame
-    obj = env.data.qpos[:, env.binding.object_pos]
+    obj = env.object_pose()
     goal = env.object_ref[index]
     position = (obj[:, :3] - goal[:, :3]).norm(dim=-1)
     angle = axis_angle_from_quat(quat_mul(goal[:, 3:], quat_conjugate(obj[:, 3:]))).norm(dim=-1)

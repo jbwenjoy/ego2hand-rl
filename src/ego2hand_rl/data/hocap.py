@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ego2hand_rl.assets.scene import Layout, load_scene
+from ego2hand_rl.assets.scenes.mujoco import Layout, load_scene
 from ego2hand_rl.data.reference import Reference, WristServo, load_arrays, write_reference
 from ego2hand_rl.utils.artifacts import file_pin, verify_file_pin
 from ego2hand_rl.utils.transforms import matrix_to_pose

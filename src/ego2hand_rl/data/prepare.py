@@ -8,29 +8,24 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from ego2hand_rl.assets.scene import Layout, bind, load_scene
-from ego2hand_rl.data.reference import Reference, WristServo, load_arrays, write_reference
+from ego2hand_rl.assets.scenes.mujoco import Layout, bind, load_scene
+from ego2hand_rl.controllers.servo import WristServo
+from ego2hand_rl.data.reference import Reference, write_reference
+from ego2hand_rl.data.trajectory import load_trajectory
 from ego2hand_rl.utils.artifacts import file_pin
 
 
 def prepare_reference(scene: Path, trajectory: Path, descriptor: Path, output: Path) -> Reference:
     config = json.loads(descriptor.read_bytes())
+    source = load_trajectory(trajectory, config["world_frame"])
     layout, servo = Layout(**config["layout"]), WristServo(**config["wrist_servo"])
     model = load_scene(scene)
     binding = bind(model, layout)
-    motion = load_arrays(trajectory)
-    required = {"frames", "time_s", "wrist", "object"}
-    if missing := required - motion.keys():
-        raise ValueError(f"Trajectory is missing {sorted(missing)}")
-    count = motion["frames"].size
-    values = {name: motion[name] for name in required}
-    for name in ("wrist", "object"):
-        if values[name].shape != (count, 7):
-            raise ValueError(f"Expected {name} poses with shape ({count}, 7)")
-    if count < 2:
-        raise ValueError("Expected at least two source frames")
+    motion = source.arrays
+    count = len(motion["frames"])
+    values = {name: motion[name] for name in ("frames", "time_s", "wrist", "object")}
     if "fingers" in motion:
-        values["fingers"] = motion["fingers"]
+        values["fingers"] = source.ordered("fingers", "finger_names", layout.finger_joints)
     elif "keypoints" in motion:
         from ego2hand_rl.data.wuji import retarget_fingers
 
@@ -53,7 +48,7 @@ def prepare_reference(scene: Path, trajectory: Path, descriptor: Path, output: P
         values.update(initial_qpos=data.qpos.copy(), initial_qvel=data.qvel.copy(),
                       initial_ctrl=values["fingers"][0].copy())
     if "tips" in motion:
-        values["tips"] = motion["tips"]
+        values["tips"] = source.ordered("tips", "tip_names", layout.fingertip_sites)
         tip_source = "world-frame trajectory"
     elif "keypoints" in motion and len(binding.tip_sites) == 5:
         values["tips"] = motion["keypoints"][:, [4, 8, 12, 16, 20]]
@@ -74,7 +69,7 @@ def prepare_reference(scene: Path, trajectory: Path, descriptor: Path, output: P
     )}
     return write_reference(
         scene, values, layout, servo, output,
-        source_id=config["source_id"], object_id=config["object_id"], world_frame=config["world_frame"],
+        source_id=config["source_id"], object_id=config["object_id"], world_frame=source.world_frame,
         inputs={"scene": file_pin(scene), "trajectory": file_pin(trajectory), "descriptor": file_pin(descriptor),
                 "tip_reference": tip_source},
     )

@@ -7,6 +7,23 @@ import json
 from pathlib import Path
 
 
+def _evaluation_args(command):
+    inputs = command.add_mutually_exclusive_group()
+    inputs.add_argument("--reference", type=Path)
+    inputs.add_argument("--scene", type=Path, help="Scene recipe for a task without demonstrations")
+    command.add_argument("--robot-model", type=Path, help="External robot MJCF for a scene recipe")
+    command.add_argument("--task", help="Defaults to the checkpoint or exported policy task")
+    agent = command.add_mutually_exclusive_group(required=True)
+    agent.add_argument("--run", type=Path, help="Trained PPO or SAC run")
+    agent.add_argument("--policy", type=Path, help="Portable actor directory")
+    agent.add_argument("--zero", action="store_true", help="Use zero actions as a baseline")
+    command.add_argument("--config", type=Path, help="Task and scene configuration for the zero baseline")
+    command.add_argument("--episodes", type=int, default=1)
+    command.add_argument("--seed", type=int)
+    command.add_argument("--device")
+    command.add_argument("--out", type=Path, required=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ego2hand", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -33,24 +50,25 @@ def main(argv: list[str] | None = None) -> int:
     g2_replay.add_argument("--disable-noslip", action="store_true", help="Run the explicit NoSlip ablation")
     g2_replay.add_argument("--out", type=Path, required=True)
 
-    train = commands.add_parser("train", aliases=["train-sac"], help="Train a policy on one or more references")
+    train = commands.add_parser("train", aliases=["train-sac"], help="Train a registered task")
     train.add_argument("--task", default="tracking")
     train.add_argument("--algorithm", choices=("ppo", "sac"))
-    train.add_argument("--reference", action="append", type=Path, required=True)
+    inputs = train.add_mutually_exclusive_group()
+    inputs.add_argument("--reference", action="append", type=Path)
+    inputs.add_argument("--scene", type=Path)
+    train.add_argument("--robot-model", type=Path)
+    train.add_argument("--backend", choices=("warp",))
     train.add_argument("--config", type=Path, help="Training TOML. Defaults to the task's selected algorithm configuration.")
     train.add_argument("--resume", type=Path)
     train.add_argument("--device", default="cuda:0")
     train.add_argument("--out", type=Path, required=True)
 
-    infer = commands.add_parser("infer", help="Execute one complete or terminal rollout and record applied commands")
-    infer.add_argument("--reference", type=Path, required=True)
-    infer.add_argument("--task", help="Defaults to the checkpoint task or tracking for zero residual")
-    agent = infer.add_mutually_exclusive_group(required=True)
-    agent.add_argument("--run", type=Path, help="A trained PPO or SAC run directory")
-    agent.add_argument("--zero", action="store_true", help="Drive the reference with zero policy residual")
-    infer.add_argument("--config", type=Path, help="Task configuration for the zero residual baseline")
-    infer.add_argument("--device", default="cuda:0")
-    infer.add_argument("--out", type=Path, required=True)
+    infer = commands.add_parser("infer", help="Evaluate a policy in closed loop")
+    _evaluation_args(infer)
+    infer.add_argument("--backend", choices=("native", "warp", "isaac"))
+    infer.add_argument("--isaac-experience", type=Path, help="Isaac Sim headless Kit experience")
+    sim2sim = commands.add_parser("sim2sim", help="Compare closed-loop outcomes in Warp and native MuJoCo")
+    _evaluation_args(sim2sim)
 
     replay = commands.add_parser("replay", help="Re-integrate substep controls in fresh physics")
     replay.add_argument("input", type=Path)
@@ -96,33 +114,13 @@ def main(argv: list[str] | None = None) -> int:
         result = replay_g2(args.input, args.out, engine=args.engine, device=args.device,
                           nconmax=args.nconmax, njmax=args.njmax, disable_noslip=args.disable_noslip)
     elif args.command in ("train", "train-sac"):
-        from ego2hand_rl.data.reference import load_reference
-        from ego2hand_rl.tasks import get_task
+        from ego2hand_rl.workflows import train as run_training
 
-        if args.command == "train-sac" and args.algorithm == "ppo":
-            parser.error("Use 'train --algorithm ppo' for PPO")
-        task = get_task(args.task)
-        refs = [load_reference(path) for path in args.reference]
-        if args.algorithm == "sac" or args.command == "train-sac":
-            from ego2hand_rl.rl.sac import load_sac_cfg, train_sac
+        result = run_training(args, parser)
+    elif args.command in ("infer", "sim2sim"):
+        from ego2hand_rl.workflows import evaluate
 
-            result = train_sac(refs, load_sac_cfg(args.config, task), args.out, args.device, args.resume, task=task)
-        else:
-            from ego2hand_rl.rl.config import load_train_cfg
-            from ego2hand_rl.rl.ppo import train
-
-            result = train(refs, load_train_cfg(args.config, task), args.out, args.device, args.resume, task=task)
-    elif args.command == "infer":
-        from ego2hand_rl.data.reference import load_reference
-        from ego2hand_rl.rl.config import load_train_cfg
-        from ego2hand_rl.rl.inference import infer
-        from ego2hand_rl.tasks import get_task
-
-        if args.run and args.config:
-            parser.error("Checkpoint inference uses the task config from its run receipt")
-        task = get_task(args.task) if args.task else None
-        cfg = load_train_cfg(args.config, task) if args.config else None
-        result = infer(load_reference(args.reference), args.out, args.device, args.run, cfg, task=task)
+        result = evaluate(args, parser)
     elif args.command == "replay":
         from ego2hand_rl.data.reference import load_reference
 

@@ -1,7 +1,6 @@
 """Run against the frozen, locally held migration artifacts.
 
-Set EGO2HAND_REGRESSION_INPUTS to the input manifest described in the migration
-notes. Small procedural tests are in test_ego_tracking_contract.py.
+Set EGO2HAND_REGRESSION_INPUTS to the input manifest described in the validation guide.
 """
 
 from __future__ import annotations
@@ -35,8 +34,9 @@ def cli(command, *args):
 
 def carton_score(inputs, folder, output, *, live=False):
     args = ["--live"] if live else []
+    protocol = Path(__file__).resolve().parents[1] / "configs/evaluation/hocap_carton.json"
     cli("score", folder, *args, "--reference", inputs["carton_reference"], "--protocol",
-        Path(inputs["legacy_root"]) / "configs/hocap_carton_evaluation.json", "--out", output)
+        protocol, "--out", output)
     return read(output)
 
 
@@ -165,7 +165,7 @@ def test_sac_replay_uses_pre_reset_terminal_observation(inputs):
     import torch
 
     from ego2hand_rl.data.reference import load_reference
-    from ego2hand_rl.rl.sac import SacCfg, replay_state, sac_runner
+    from ego2hand_rl.rl.algorithms.sac import SacCfg, replay_state, sac_runner
     from ego2hand_rl.tasks.tracking import TrackingCfg, make_env
 
     ref = load_reference(Path(inputs["ppo_reference"]))

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 import shutil
@@ -11,27 +11,11 @@ from tempfile import TemporaryDirectory
 import mujoco
 import numpy as np
 
-from ego2hand_rl.assets.scene import Binding, Layout, bind, load_scene
+from ego2hand_rl.assets.scenes.mujoco import Binding, Layout, bind, load_scene
+from ego2hand_rl.controllers.servo import WristServo
+from ego2hand_rl.data.trajectory import load_arrays
 from ego2hand_rl.utils.artifacts import file_pin, member_pin, verify_file_pin
 from ego2hand_rl.utils.json import write_json
-
-
-@dataclass(frozen=True)
-class WristServo:
-    pos_gain: float
-    rot_gain: float
-    lin_damping: float
-    ang_damping: float
-    vmax: float
-    wmax: float
-    max_force: float
-    max_torque: float
-
-    def __post_init__(self):
-        for field in fields(self):
-            value = getattr(self, field.name)
-            if isinstance(value, bool) or not np.isfinite(value) or value <= 0:
-                raise ValueError(f"Invalid wrist servo parameter: {field.name}")
 
 
 @dataclass(frozen=True)
@@ -62,11 +46,6 @@ class Reference:
     @property
     def identity(self) -> str:
         return file_pin(self.root / "reference.json")["sha256"]
-
-
-def load_arrays(path: Path) -> dict[str, np.ndarray]:
-    with np.load(path, allow_pickle=False) as arrays:
-        return dict(arrays)
 
 
 def load_reference(root: Path) -> Reference:

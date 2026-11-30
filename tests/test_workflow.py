@@ -41,10 +41,10 @@ def test_generic_input_uses_named_bindings_and_clock(prepared):
 def test_builtin_defaults_match_the_explicit_training_templates():
     pytest.importorskip("mjlab")
     from ego2hand_rl.rl.config import load_train_cfg
-    from ego2hand_rl.rl.sac import load_sac_cfg
+    from ego2hand_rl.rl.algorithms.sac import load_sac_cfg
 
-    assert load_train_cfg() == load_train_cfg(_ROOT / "configs/ego_tracking_ppo.toml")
-    assert load_sac_cfg() == load_sac_cfg(_ROOT / "configs/ego_tracking_sac.toml")
+    assert load_train_cfg() == load_train_cfg(_ROOT / "configs/tracking/ppo.toml")
+    assert load_sac_cfg() == load_sac_cfg(_ROOT / "configs/tracking/sac.toml")
 
 
 def test_registered_task_runs_through_train_infer_and_replay(prepared, tmp_path, monkeypatch):
@@ -91,7 +91,7 @@ def test_registered_task_runs_through_train_infer_and_replay(prepared, tmp_path,
     monkeypatch.setattr("ego2hand_rl.tasks.entry_points", find)
     task = Extension().load()
     assert load_train_cfg(task=task).iterations == 4
-    assert load_train_cfg(_ROOT / "configs/tracking_smoke.toml", task).task.curriculum is None
+    assert load_train_cfg(_ROOT / "configs/tracking/smoke.toml", task).task.curriculum is None
     output, resumed, rollout, replay = [tmp_path / name for name in ("train", "resumed", "rollout", "replay")]
     threads = torch.get_num_threads()
     torch.set_num_threads(1)

@@ -6,7 +6,7 @@ from rsl_rl.algorithms.sac import SAC
 from tensordict import TensorDict
 import torch
 
-from ego2hand_rl.rl.imagination import ImaginationCfg, ObservationDynamics, imagined_loss
+from ego2hand_rl.rl.algorithms.imagination import ImaginationCfg, ObservationDynamics, imagined_loss
 
 
 class ImaginedSAC(SAC):

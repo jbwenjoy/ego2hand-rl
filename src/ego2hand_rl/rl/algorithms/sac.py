@@ -11,11 +11,12 @@ import time
 import torch
 from tensordict import TensorDict
 
-from ego2hand_rl.data.reference import Reference
 from ego2hand_rl.rl.checkpoints import load_checkpoint, source_hashes, stack_versions
 from ego2hand_rl.rl.config import RolloutCfg, training_values
-from ego2hand_rl.rl.imagination import ImaginationCfg
+from ego2hand_rl.rl.algorithms.imagination import ImaginationCfg
+from ego2hand_rl.rl.policy import export_policy
 from ego2hand_rl.tasks import TaskSpec, get_task
+from ego2hand_rl.tasks.run import TaskRun
 from ego2hand_rl.utils.artifacts import member_pin, verify_file_pin
 from ego2hand_rl.utils.json import write_json
 from ego2hand_rl.utils.tensors import restore, snapshot
@@ -86,7 +87,7 @@ def sac_runner(env, cfg: SacCfg, folder: Path | None, device: str):
     )
     if cfg.imagination:
         config["algorithm"].update(
-            class_name="ego2hand_rl.rl.imagined_sac:ImaginedSAC",
+            class_name="ego2hand_rl.rl.algorithms.imagined_sac:ImaginedSAC",
             imagination=asdict(cfg.imagination), observation_dim=env.get_observations()["policy"].shape[-1],
         )
     return OffPolicyRunner(env, config, log_dir=str(folder) if folder else None, device=device)
@@ -165,29 +166,28 @@ def _load_payload(run: Path, receipt: dict, kind: str):
     return torch.load(path, map_location="cpu", weights_only=True)
 
 
-def train_sac(
-    references: list[Reference], cfg: SacCfg, output: Path, device: str, resume: Path | None = None,
-    *, task: TaskSpec | None = None,
-) -> dict:
-    task = task or get_task()
+def train_sac(job: TaskRun, cfg: SacCfg, output: Path, device: str, resume: Path | None = None) -> dict:
+    task = job.task
+    schema = "ego2hand.sac.v1" if job.legacy else "ego2hand.sac.v2"
+    interface = TRAINING_INTERFACE if job.legacy else "rsl_rl.sac.v2"
     versions, code = stack_versions(), source_hashes()
-    identity = [ref.identity for ref in references]
     previous = None
     if resume:
         previous = json.loads((resume / "run.json").read_text(encoding="utf-8"))
-        if previous.get("training_interface") != TRAINING_INTERFACE or "continuation" not in previous:
+        if (previous["schema"] != schema or previous.get("training_interface") != interface
+                or "continuation" not in previous):
             raise ValueError("This SAC checkpoint lacks complete continuation state; its actor can still be evaluated")
         if previous.get("task", "tracking") != task.name or previous.get("policy_interface") != task.policy_interface:
             raise ValueError("SAC checkpoint uses a different task or policy interface")
         old = SacCfg.from_values(previous["config"], task)
         if (
-            replace(old, iterations=cfg.iterations) != cfg or previous["references"] != identity
+            replace(old, iterations=cfg.iterations) != cfg or not job.matches(previous)
             or previous["versions"] != versions or previous["device"] != device
         ):
-            raise ValueError("SAC continuation requires the same configuration, references, device and versions")
+            raise ValueError("SAC continuation requires the same configuration, inputs, device and versions")
     start = time.perf_counter()
     torch.manual_seed(cfg.seed)
-    env = task.make_env(references, cfg.worlds, device, cfg.task, seed=cfg.seed, training=True)
+    env = job.make_env(cfg.worlds, device, cfg.task, seed=cfg.seed, training=True)
     output.mkdir(parents=True, exist_ok=False)
     runner = sac_runner(env, cfg, output, device)
     completed = 0
@@ -200,19 +200,18 @@ def train_sac(
         runner.current_learning_iteration = completed
     runner.learn(cfg.iterations)
     end = time.perf_counter()
-    exposure = env.exposure.cpu().tolist()
     new_steps = cfg.worlds * cfg.steps_per_world * cfg.iterations
-    if sum(exposure) != history_steps + new_steps:
-        raise RuntimeError("Source exposure does not match the collected environment steps")
+    total_steps = history_steps + new_steps
+    steps = job.step_report(env, total_steps)
     torch.save(continuation_state(runner, device), output / "continuation.pt")
     runner.save(str(output / "model.pt"))
     torch.save(replay_state(runner.alg.storage), output / "replay.pt")
     report = dict(
-        schema="ego2hand.sac.v1", task=task.name, policy_interface=task.policy_interface,
-        training_interface=TRAINING_INTERFACE, references=identity, config=asdict(cfg),
+        schema=schema, task=task.name, policy_interface=task.policy_interface,
+        training_interface=interface, **job.inputs, **steps, config=asdict(cfg),
         versions=versions, code=code, device=device,
-        completed_iterations=completed + cfg.iterations, environment_steps=sum(exposure),
-        new_environment_steps=new_steps, per_reference_steps=exposure,
+        completed_iterations=completed + cfg.iterations, environment_steps=total_steps,
+        new_environment_steps=new_steps,
         critic_updates=runner.alg.num_critic_updates, replay_transitions=runner.alg.storage.size,
         model=member_pin(output / "model.pt"), replay=member_pin(output / "replay.pt"), elapsed_s=end - start,
         continuation=member_pin(output / "continuation.pt"), resumed_from=str(resume.resolve()) if resume else None,
@@ -222,5 +221,7 @@ def train_sac(
     progress = getattr(env, "progress_state", lambda: None)()
     if progress is not None:
         report["environment_progress"] = progress
+    if not job.legacy:
+        report["policy"] = export_policy(runner.alg.get_policy(), env, cfg, job, output)
     write_json(output / "run.json", report)
     return report

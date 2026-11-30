@@ -27,7 +27,7 @@ class RolloutCfg:
     def from_values(cls, values: dict, task: TaskSpec | None = None) -> RolloutCfg:
         task = task or get_task()
         return cls(task=task.config_type(**values.get("task", {})),
-                   **{key: value for key, value in values.items() if key != "task"})
+                   **{key: value for key, value in values.items() if key not in ("task", "experiment")})
 
 
 @dataclass(frozen=True)

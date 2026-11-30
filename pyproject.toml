@@ -5,13 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ego2hand-rl"
 version = "0.2.0"
-description = "Train and replay dexterous demonstration tracking policies in MuJoCo Warp"
+description = "Train and evaluate dexterous tracking and in-hand manipulation policies"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = ["numpy>=2,<2.5", "mujoco==3.11.0", "scipy>=1.15,<2"]
 
 [project.optional-dependencies]
 retarget = ["wuji-sdk==2026.11.23"]
+native-policy = ["torch==2.11.0"]
 test = ["pytest>=8,<10"]
 train = [
     "mjlab==1.6.0",
