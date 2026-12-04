@@ -249,7 +249,8 @@ def test_sac_resume_preserves_warmup_and_wrapped_replay(inputs, tmp_path, imagin
             assert a.pop("schema") == b.pop("schema")
         torch.testing.assert_close(a, b, rtol=0, atol=0)
     receipt = read(resumed / "run.json")
-    assert receipt["environment_steps"] == 30
+    assert receipt["environment_steps"] == 12
+    assert receipt["total_environment_steps"] == 30
     if imagination:
         assert receipt["imagination"]["model_updates"] == 13
         assert receipt["imagination"]["actor_updates"] > 0

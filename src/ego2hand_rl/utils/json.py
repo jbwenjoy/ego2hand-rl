@@ -15,3 +15,23 @@ def scalar(value):
 def write_json(path,value):
     text=json.dumps(value,indent=2,allow_nan=False,default=scalar)+'\n'
     Path(path).write_text(text,encoding='utf-8')
+
+
+def write_json_atomic(path, value):
+    """Replace a JSON document only after the new contents are complete."""
+    import os
+    from tempfile import NamedTemporaryFile
+
+    path = Path(path)
+    payload = json.dumps(value, indent=2, allow_nan=False, default=scalar) + "\n"
+    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}-", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(payload.encode("utf-8"))
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()
+            temporary.replace(path)
+        finally:
+            stream.close()
+            temporary.unlink(missing_ok=True)

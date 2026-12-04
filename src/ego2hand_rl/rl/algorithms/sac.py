@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
 from importlib.metadata import version
-import json
+import os
 from pathlib import Path
 import time
 
@@ -15,10 +15,10 @@ from ego2hand_rl.rl.checkpoints import load_checkpoint, source_hashes, stack_ver
 from ego2hand_rl.rl.config import RolloutCfg, training_values
 from ego2hand_rl.rl.algorithms.imagination import ImaginationCfg
 from ego2hand_rl.rl.policy import export_policy
+from ego2hand_rl.rl.training import RunOptions, TrainingRun, learn_with_checkpoints, read_checkpoint
 from ego2hand_rl.tasks import TaskSpec, get_task
 from ego2hand_rl.tasks.run import TaskRun
 from ego2hand_rl.utils.artifacts import member_pin, verify_file_pin
-from ego2hand_rl.utils.json import write_json
 from ego2hand_rl.utils.tensors import restore, snapshot
 
 
@@ -65,14 +65,14 @@ def load_sac_cfg(path: Path | None = None, task: TaskSpec | None = None) -> SacC
     return SacCfg.from_values(training_values(path, task, "sac"), task)
 
 
-def sac_runner(env, cfg: SacCfg, folder: Path | None, device: str):
+def sac_runner(env, cfg: SacCfg, folder: Path | None, device: str, options: RunOptions | None = None):
     if version("rsl-rl-lib") != "6.0.0":
         raise ValueError("The SAC runner requires the isolated RSL-RL 6.0.0 profile")
     from rsl_rl.runners import OffPolicyRunner
 
     config = dict(
         seed=cfg.seed, num_steps_per_env=cfg.steps_per_world, save_interval=cfg.iterations,
-        logger="tensorboard", obs_groups={"actor": ["policy"], "critic": ["policy"]},
+        logger=options.writer() if options else "tensorboard", obs_groups={"actor": ["policy"], "critic": ["policy"]},
         actor=dict(
             class_name="MLPModel", hidden_dims=cfg.hidden_dims, obs_normalization=True,
             distribution_cfg={"class_name": "SquashedGaussianDistribution"},
@@ -166,62 +166,82 @@ def _load_payload(run: Path, receipt: dict, kind: str):
     return torch.load(path, map_location="cpu", weights_only=True)
 
 
-def train_sac(job: TaskRun, cfg: SacCfg, output: Path, device: str, resume: Path | None = None) -> dict:
+def train_sac(job: TaskRun, cfg: SacCfg, output: Path, device: str, resume: Path | None = None,
+              *, options: RunOptions = RunOptions(), video=None) -> dict:
+    if int(os.getenv("WORLD_SIZE", "1")) != 1:
+        raise ValueError("SAC uses one process")
     task = job.task
     schema = "ego2hand.sac.v1" if job.legacy else "ego2hand.sac.v2"
     interface = TRAINING_INTERFACE if job.legacy else "rsl_rl.sac.v2"
     versions, code = stack_versions(), source_hashes()
-    previous = None
-    if resume:
-        previous = json.loads((resume / "run.json").read_text(encoding="utf-8"))
+    checkpoint = read_checkpoint(resume) if resume else None
+    previous = checkpoint.receipt if checkpoint else None
+    if previous:
         if (previous["schema"] != schema or previous.get("training_interface") != interface
                 or "continuation" not in previous):
             raise ValueError("This SAC checkpoint lacks complete continuation state; its actor can still be evaluated")
-        if previous.get("task", "tracking") != task.name or previous.get("policy_interface") != task.policy_interface:
+        if previous.get("task", "tracking") != task.name or previous.get("policy_interface", task.policy_interface) != task.policy_interface:
             raise ValueError("SAC checkpoint uses a different task or policy interface")
-        old = SacCfg.from_values(previous["config"], task)
         if (
-            replace(old, iterations=cfg.iterations) != cfg or not job.matches(previous)
-            or previous["versions"] != versions or previous["device"] != device
+            replace(SacCfg.from_values(previous["config"], task), iterations=cfg.iterations) != cfg
+            or not job.matches(previous) or previous["versions"] != versions or previous["device"] != device
         ):
             raise ValueError("SAC continuation requires the same configuration, inputs, device and versions")
     start = time.perf_counter()
+    segment = TrainingRun(output, config=cfg, algorithm="sac", task=task, inputs=job.inputs,
+                          versions=versions, code=code, device=device, options=options,
+                          previous=checkpoint, segment_seed=cfg.seed)
     torch.manual_seed(cfg.seed)
     env = job.make_env(cfg.worlds, device, cfg.task, seed=cfg.seed, training=True)
-    output.mkdir(parents=True, exist_ok=False)
-    runner = sac_runner(env, cfg, output, device)
-    completed = 0
-    history_steps = 0
+    contract = env.policy_contract() if hasattr(env, "policy_contract") else None
+    if previous and previous.get("policy_contract", contract) != contract:
+        raise ValueError("SAC continuation requires the same observation and action contract")
+    simulation_env = env
+    if options.action_diagnostics:
+        from ego2hand_rl.rl.diagnostics import ActionDiagnostics
+
+        simulation_env = ActionDiagnostics(env)
+    runner = sac_runner(simulation_env, cfg, output, device, options)
     if previous:
-        runner.alg.load(load_checkpoint(resume, previous, device), None, strict=True)
-        restore_replay(runner.alg.storage, _load_payload(resume, previous, "replay"))
-        restore_continuation(runner, _load_payload(resume, previous, "continuation"), device)
-        completed, history_steps = previous["completed_iterations"], previous["environment_steps"]
-        runner.current_learning_iteration = completed
-    runner.learn(cfg.iterations)
-    end = time.perf_counter()
-    new_steps = cfg.worlds * cfg.steps_per_world * cfg.iterations
-    total_steps = history_steps + new_steps
-    steps = job.step_report(env, total_steps)
-    torch.save(continuation_state(runner, device), output / "continuation.pt")
-    runner.save(str(output / "model.pt"))
-    torch.save(replay_state(runner.alg.storage), output / "replay.pt")
-    report = dict(
-        schema=schema, task=task.name, policy_interface=task.policy_interface,
-        training_interface=interface, **job.inputs, **steps, config=asdict(cfg),
-        versions=versions, code=code, device=device,
-        completed_iterations=completed + cfg.iterations, environment_steps=total_steps,
-        new_environment_steps=new_steps,
-        critic_updates=runner.alg.num_critic_updates, replay_transitions=runner.alg.storage.size,
-        model=member_pin(output / "model.pt"), replay=member_pin(output / "replay.pt"), elapsed_s=end - start,
-        continuation=member_pin(output / "continuation.pt"), resumed_from=str(resume.resolve()) if resume else None,
-    )
-    if cfg.imagination:
-        report["imagination"] = runner.alg.imagination_metrics()
-    progress = getattr(env, "progress_state", lambda: None)()
-    if progress is not None:
-        report["environment_progress"] = progress
-    if not job.legacy:
-        report["policy"] = export_policy(runner.alg.get_policy(), env, cfg, job, output)
-    write_json(output / "run.json", report)
-    return report
+        runner.alg.load(load_checkpoint(checkpoint.folder, previous, device), None, strict=True)
+        restore_replay(runner.alg.storage, _load_payload(checkpoint.folder, previous, "replay"))
+        restore_continuation(runner, _load_payload(checkpoint.folder, previous, "continuation"), device)
+        runner.current_learning_iteration = segment.prior_iterations
+
+    def save(folder, counters, final, save_model):
+        steps = job.step_report(env, counters["total_environment_steps"])
+        torch.save(continuation_state(runner, device), folder / "continuation.pt")
+        save_model(str(folder / "model.pt"))
+        torch.save(replay_state(runner.alg.storage), folder / "replay.pt")
+        report = dict(
+            schema=schema, task=task.name, policy_interface=task.policy_interface, training_interface=interface,
+            **job.inputs, **steps, **counters, config=asdict(cfg), versions=versions, code=code, device=device,
+            new_environment_steps=counters["environment_steps"],
+            critic_updates=runner.alg.num_critic_updates, replay_transitions=runner.alg.storage.size,
+            model=member_pin(folder / "model.pt"), replay=member_pin(folder / "replay.pt"),
+            elapsed_s=time.perf_counter() - start, continuation=member_pin(folder / "continuation.pt"),
+            resumed_from=str(checkpoint.folder) if checkpoint else None,
+        )
+        if cfg.imagination:
+            report["imagination"] = runner.alg.imagination_metrics()
+        progress = getattr(env, "progress_state", lambda: None)()
+        if progress is not None:
+            report["environment_progress"] = progress
+        if contract is not None:
+            report["policy_contract"] = contract
+            report["policy"] = export_policy(
+                runner.alg.get_policy(), env, cfg, job, folder, onnx=final and options.onnx,
+            )
+        return report
+
+    def after_update(completed, save_model):
+        segment.after_update(completed, lambda folder, counters, final: save(
+            folder, counters, final, save_model,
+        ), video)
+
+    try:
+        learn_with_checkpoints(runner, cfg.iterations, after_update)
+        return segment.result()
+    finally:
+        if hasattr(env, "close"):
+            env.close()

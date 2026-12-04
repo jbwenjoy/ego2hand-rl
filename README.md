@@ -1,17 +1,17 @@
 # ego2hand-rl
 
-在仿真中训练灵巧操作策略。跟踪任务用手物示范修正腕指轨迹，手内重定向任务从场景和目标姿态开始。训练使用 mjlab、MuJoCo Warp 和 RSL-RL。原生 MuJoCo 支持冻结控制的独立回放。Warp、原生 MuJoCo 和 Isaac Sim PhysX 支持 Wuji 单手策略的闭环评测。
+在仿真中训练灵巧操作策略。跟踪任务用手物示范修正浮动腕或固定基座的臂指轨迹。无示范任务包括方块重定向、持续旋转和拧瓶盖。训练使用 mjlab、MuJoCo Warp 和 RSL-RL。原生 MuJoCo 支持冻结控制的独立回放，以及方块任务的闭环评测。重定向还可使用 Isaac Sim PhysX 评测。
 
 ## 目录
 
 | 路径 | 职责 |
 | --- | --- |
-| `assets/robots` 和 `assets/scenes` | 机器人模型版本、命名绑定和场景装配 |
+| `assets/robots`、`assets/objects`、`assets/scenes` | 机器人模型版本、命名绑定和场景装配 |
 | `data` | 命名手物轨迹、重定向和跟踪参考包 |
 | `controllers` | 浮动腕伺服和命名关节位置控制 |
 | `envs/backends` | 原生 MuJoCo、Warp 和 Isaac Sim PhysX 的运行时适配 |
-| `tasks` | 任务注册、重置、目标、观测、奖励、终止与评测 |
-| `rl/algorithms` 和 `rl/policy.py` | PPO、SAC、世界模型、训练存档和独立策略产物 |
+| `tasks/<family>/<task>` | 任务包、家族共享环境和各自的评测 |
+| `rl` | PPO、SAC、世界模型、训练存档和独立策略产物 |
 | `configs` | 跟踪与手内训练配方、评测协议 |
 
 ## 带示范的跟踪
@@ -52,7 +52,7 @@ ego2hand sim2sim --run runs/reorient --scene configs/in_hand/wuji_hand2_cube.tom
 `sim2sim` 在 Warp 和原生 MuJoCo 中闭环执行相同的 actor，并用相同种子生成目标姿态。`infer --policy runs/reorient/policy --backend native` 可在具备 CPU Torch 的独立环境中执行单个后端。数据、模型、训练和评测产物放在 Git 工作树之外或忽略的本地目录。
 
 - [运行环境](environments/README.md)
-- [单手场景、完整命令和自定义 MJCF](docs/in_hand.md)
+- [重定向、持续旋转、瓶盖和自定义 MJCF](docs/in_hand.md)
 - [轨迹和参考包](docs/reference.md)
-- [新增任务和训练器设置](docs/development.md)
+- [任务包、存档恢复、部署和训练工具](docs/development.md)
 - [回归测试和历史实验](docs/validation.md)

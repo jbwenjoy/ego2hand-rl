@@ -1,0 +1,14 @@
+seed = 42
+worlds = 64
+steps_per_world = 20
+iterations = 109
+learning_rate = 0.0003
+
+[experiment]
+task = "tracking.arm_hand_object"
+backend = "warp"
+
+[task]
+nconmax = 256
+njmax = 1024
+joint_residual_rad = 0.20

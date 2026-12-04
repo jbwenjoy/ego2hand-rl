@@ -16,9 +16,23 @@ class TaskSpec:
     training_defaults: Mapping[str, Mapping] = field(default_factory=dict)
     load_scene: Callable | None = None
     evaluate: Callable | None = None
+    family: str | None = None
+    sim2sim_episode_keys: tuple[str, ...] = ()
+    benchmark: Callable | None = None
+    reference_schema: str = "ego2hand.reference.v1"
+    algorithms: tuple[str, ...] = ("ppo", "sac")
+    evaluation_backends: tuple[str, ...] = ("warp", "native", "isaac")
+    record_scene_states: bool = False
+    ppo_resume_task_fields: frozenset[str] = frozenset()
 
 
-_BUILTINS = {"tracking": (".tracking", "TRACKING"), "in_hand.reorient": (".in_hand", "REORIENT")}
+_BUILTINS = {
+    "tracking": ".tracking.floating_hand",
+    "tracking.arm_hand_object": ".tracking.arm_hand_object",
+    "in_hand.reorient": ".in_hand.reorient",
+    "in_hand.spin": ".in_hand.spin",
+    "in_hand.bottle_cap": ".in_hand.bottle_cap",
+}
 
 
 def task_names() -> tuple[str, ...]:
@@ -27,8 +41,7 @@ def task_names() -> tuple[str, ...]:
 
 def get_task(name: str = "tracking") -> TaskSpec:
     if name in _BUILTINS:
-        module, attribute = _BUILTINS[name]
-        return getattr(import_module(module, __package__), attribute)
+        return import_module(_BUILTINS[name], __package__).TASK
     entries = entry_points(group="ego2hand_rl.tasks", name=name)
     if len(entries) != 1:
         raise ValueError(f"Expected one task named {name!r}. Available tasks: {', '.join(task_names())}")

@@ -29,3 +29,35 @@
 源轨迹由 `data/trajectory.py` 加载，再由准备阶段将命名字段和源时间绑定到编译场景。已准备的 `ego2hand.reference.v1` 参考包由 `reference.json`、`reference.npz`、`scene.mjb` 组成。读取时核对文件长度和 SHA256，可以整体拷贝到相同运行环境。多个参考用于同一训练时，共享编译模型、布局、腕控制器和控制周期。
 
 推理保存 `rollout.json`、`controls.npz` 和 `observed.npz`。控制包含每个子步实际下发的指角目标和腕广义外力。回放将这些控制从首帧积分，并在 `replay.json` 中报告重新生成的物体、手指和接触指标。`ego2hand score` 可用显式拿放协议进一步验收。
+
+
+## 带臂关节参考包
+
+`tracking.arm_hand_object` 使用已重定向的固定基座轨迹。源 NPZ 包含 `frames`、从零开始的 `time_s`、世界坐标下的 `object`（位置与 wxyz 四元数）、弧度制 `joints` 及 Unicode `joint_names`。布局 JSON 指定策略接收的关节顺序。其它已绑定位置执行器维持初始控制。需要指定初态时，在 NPZ 同时提供 `initial_qpos`、`initial_qvel` 和 `initial_ctrl`，使用完整编译模型顺序。
+
+```json
+{
+  "source_id": "coffee_01",
+  "object_id": "carton",
+  "world_frame": "scene_world",
+  "disable_noslip": true,
+  "layout": {
+    "joint_names": ["arm_joint_1", "right_thumb_joint_1"],
+    "hand_body": "right_wrist",
+    "object_joint": "ego_object_free",
+    "table_geom": "pickup_table",
+    "fingertip_sites": []
+  }
+}
+```
+
+按资产替换示例名称。历史 G2 模型的原生 NoSlip 可以用 `disable_noslip` 在冻结 Warp 参考时显式关闭。若源帧周期不能被模型步长整除，可在 JSON 指定 `physics_timestep_s`，例如 30 Hz 示范用 `0.0016666666666666668` 对应每帧 20 子步。两项设置都记录在参考包中。训练时会核对同批参考的编译模型、布局和时钟。
+
+```bash
+ego2hand prepare --joint-space --scene g2.xml --trajectory motion.npz --layout layout.json --out data/arm-ref
+ego2hand train --config configs/tracking/arm_hand_object_ppo.toml --reference data/arm-ref --out runs/arm-ppo
+ego2hand infer --policy runs/arm-ppo/policy --reference data/arm-ref --out runs/arm-infer
+ego2hand replay runs/arm-infer --reference data/arm-ref --engine warp --out runs/arm-replay
+```
+
+推理同时写出 `joints.npz`。其中 `position_rad` 和 `velocity_rad_s` 对应实测控制帧，`target_rad` 对应实际下发的物理子步，`names` 定义这三组列的顺序。跨场景加载策略时，目标关节名、顺序、动作尺度、观测语义和控制周期必须匹配。

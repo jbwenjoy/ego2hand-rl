@@ -5,7 +5,7 @@ from __future__ import annotations
 import mujoco
 import numpy as np
 
-from ego2hand_rl.assets.scenes.mujoco import Binding
+from ego2hand_rl.assets.scenes.mujoco import Binding, joint_ranges
 from ego2hand_rl.data.controls import Controls
 from ego2hand_rl.envs.integrity import PhysicsStepError, check_native_clock
 
@@ -86,7 +86,7 @@ class NativeReplay:
         self.refresh = refresh
         self.substep = 0
         self.contact_force = np.zeros(6)
-        self.joint_range = model.jnt_range[model.actuator_trnid[:, 0]]
+        self.joint_range = joint_ranges(model, binding)
         mujoco.mj_forward(model, self.data)
 
     def step(self, ctrl: np.ndarray, wrist: np.ndarray) -> np.ndarray:

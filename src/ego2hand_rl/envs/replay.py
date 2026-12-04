@@ -11,7 +11,6 @@ from scipy.spatial.transform import Rotation
 
 from ego2hand_rl.assets.scenes.mujoco import Binding, load_scene
 from ego2hand_rl.data.controls import Controls, read_controls
-from ego2hand_rl.data.reference import Reference
 from ego2hand_rl.envs.backends import physics_metadata
 from ego2hand_rl.envs.backends.native import NativeReplay
 from ego2hand_rl.utils.artifacts import file_pin, member_pin, verify_file_pin
@@ -83,7 +82,7 @@ def rms(values):
 
 
 def record_replay(
-    model, binding: Binding, command: Controls, reference: Reference, output: Path, *,
+    model, binding: Binding, command: Controls, reference, output: Path, *,
     input_pin: dict, recorded_engine: str, engine: str, device: str, nconmax: int, njmax: int,
 ) -> dict:
     """Integrate the recorded commands and persist independent state and contact evidence."""
@@ -104,7 +103,7 @@ def record_replay(
 
 
 def replay_rollout(
-    input_dir: Path, reference: Reference, output: Path, *, engine: str | None = None, device: str | None = None,
+    input_dir: Path, reference, output: Path, *, engine: str | None = None, device: str | None = None,
 ) -> dict:
     receipt_path = input_dir / "rollout.json"
     receipt = json.loads(receipt_path.read_bytes())

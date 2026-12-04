@@ -25,7 +25,12 @@ class TaskRun:
 
 
 def _reference_steps(env, expected: int) -> dict:
-    exposure = env.exposure.cpu().tolist()
+    import torch.distributed as dist
+
+    counts = env.exposure.detach().clone()
+    if dist.is_initialized():
+        dist.all_reduce(counts)
+    exposure = counts.cpu().tolist()
     if sum(exposure) != expected:
         raise RuntimeError("Source exposure does not match the collected environment steps")
     result = {"per_reference_steps": exposure}
@@ -35,7 +40,10 @@ def _reference_steps(env, expected: int) -> dict:
 
 
 def _scene_steps(env, expected: int) -> dict:
-    if env.common_step_counter * env.num_envs != expected:
+    import torch.distributed as dist
+
+    rank_count = dist.get_world_size() if dist.is_initialized() else 1
+    if env.unwrapped.common_step_counter * env.num_envs * rank_count != expected:
         raise RuntimeError("Environment step count does not match the collection budget")
     return {"physics": env.physics_report}
 
@@ -44,6 +52,8 @@ def reference_run(task: TaskSpec, references: list[Path]) -> TaskRun:
     from ego2hand_rl.data.reference import load_reference
 
     bank = [load_reference(path) for path in references]
+    if any(ref.manifest["schema"] != task.reference_schema for ref in bank):
+        raise ValueError(f"Task {task.name!r} requires {task.reference_schema} reference bundles")
     return TaskRun(task, partial(task.make_env, bank), {"references": [ref.identity for ref in bank]},
                    _reference_steps)
 

@@ -44,13 +44,21 @@ class Reference:
         return float(self.time_s[1] - self.time_s[0])
 
     @property
+    def batch_signature(self) -> tuple:
+        return self.manifest["files"]["scene.mjb"], self.manifest["layout"], self.servo, self.substeps
+
+    @property
     def identity(self) -> str:
         return file_pin(self.root / "reference.json")["sha256"]
 
 
-def load_reference(root: Path) -> Reference:
+def load_reference(root: Path):
     root = root.resolve(strict=True)
     manifest = json.loads((root / "reference.json").read_bytes())
+    if manifest["schema"] == "ego2hand.joint-reference.v1":
+        from ego2hand_rl.data.joint_reference import load_joint_reference
+
+        return load_joint_reference(root, manifest)
     if manifest["schema"] != "ego2hand.reference.v1":
         raise ValueError("Unsupported reference schema")
     for name in ("scene.mjb", "reference.npz"):
@@ -111,6 +119,15 @@ def write_reference(
     scene = scene.resolve(strict=True)
     model = load_scene(scene)
     _validate(model, layout, values)
+    metadata = dict(
+        schema="ego2hand.reference.v1", source_id=source_id, object_id=object_id,
+        world_frame=world_frame, quaternion="wxyz", units="m, rad, s",
+        clock="nominal source frame clock", layout=asdict(layout), wrist_servo=asdict(servo), inputs=inputs,
+    )
+    return publish_reference(model, scene, values, metadata, output)
+
+
+def publish_reference(model, scene, values, metadata, output, *, copy_compiled=True):
     if output.exists():
         raise FileExistsError(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -118,16 +135,13 @@ def write_reference(
         staged = Path(work) / "bundle"
         staged.mkdir()
         compiled = staged / "scene.mjb"
-        if scene.suffix.lower() == ".mjb":
+        if copy_compiled and scene.suffix.lower() == ".mjb":
             shutil.copyfile(scene, compiled)
         else:
             mujoco.mj_saveModel(model, str(compiled), None)
         np.savez_compressed(staged / "reference.npz", **values)
         write_json(staged / "reference.json", dict(
-            schema="ego2hand.reference.v1", source_id=source_id, object_id=object_id,
-            world_frame=world_frame, quaternion="wxyz", units="m, rad, s",
-            clock="nominal source frame clock", layout=asdict(layout), wrist_servo=asdict(servo), inputs=inputs,
-            files={name: member_pin(staged / name) for name in ("scene.mjb", "reference.npz")},
+            **metadata, files={name: member_pin(staged / name) for name in ("scene.mjb", "reference.npz")},
         ))
         if output.exists():
             raise FileExistsError(output)

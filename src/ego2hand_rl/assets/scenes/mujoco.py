@@ -83,3 +83,8 @@ def bind(model: mujoco.MjModel, layout: Layout) -> Binding:
         model.jnt_qposadr[fingers], model.jnt_dofadr[fingers], np.stack((low, high), axis=-1),
         table_geom, object_geoms, [model.site(name).id for name in layout.fingertip_sites],
     )
+
+
+def joint_ranges(model: mujoco.MjModel, binding: Binding) -> np.ndarray:
+    by_address = {int(address): i for i, address in enumerate(model.jnt_qposadr)}
+    return model.jnt_range[[by_address[q] for q in binding.finger_q]]

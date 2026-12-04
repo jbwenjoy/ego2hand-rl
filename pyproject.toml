@@ -14,6 +14,9 @@ dependencies = ["numpy>=2,<2.5", "mujoco==3.11.0", "scipy>=1.15,<2"]
 retarget = ["wuji-sdk==2026.11.23"]
 native-policy = ["torch==2.11.0"]
 test = ["pytest>=8,<10"]
+onnx = ["onnx>=1.17,<2"]
+render = ["imageio>=2.36,<3", "imageio-ffmpeg>=0.6,<1"]
+wandb = ["wandb>=0.19,<1"]
 train = [
     "mjlab==1.6.0",
     "mujoco-warp==3.11.0",

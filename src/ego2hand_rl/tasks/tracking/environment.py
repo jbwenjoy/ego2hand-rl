@@ -1,18 +1,15 @@
-"""One contact-only tracking task on mjlab.Simulation, exposed as an RSL VecEnv."""
+"""Shared reference selection, physics scheduling and episode bookkeeping."""
 
 from __future__ import annotations
 
-
-from functools import partial
-from typing import NamedTuple
+from typing import Generic, TypeVar
 
 import mujoco
 import torch
 from rsl_rl.env import VecEnv
 from tensordict import TensorDict
 
-from ego2hand_rl.controllers.floating_wrist import FloatingWristController
-from ego2hand_rl.data.reference import Reference
+from ego2hand_rl.assets.scenes.mujoco import joint_ranges
 from ego2hand_rl.envs.backends import physics_metadata
 from ego2hand_rl.envs.backends.warp import WarpBackend, WarpContacts
 from ego2hand_rl.utils.tensors import restore, snapshot
@@ -22,33 +19,23 @@ from .curriculum import CurriculumCfg, ResetCurriculum
 _ENV_STATE = ("slot", "frame", "action", "episode_length_buf", "exposure")
 
 
-class TrackingState(NamedTuple):
-    wrist_pose: torch.Tensor
-    object_pose: torch.Tensor
-    finger_position: torch.Tensor
-    finger_velocity: torch.Tensor
-    wrist_velocity: torch.Tensor
-    object_velocity: torch.Tensor
+ReferenceT = TypeVar("ReferenceT")
 
 
-class TrackingEnv(VecEnv):
-    """Prepared state/reference data and simulated measurements, with explicit partial resets."""
+class ReferenceTrackingEnv(VecEnv, Generic[ReferenceT]):
+    """Shared lifecycle for a batch of references using one compiled model."""
 
     def __init__(
-        self, references: list[Reference], worlds: int, device: str, cfg,
+        self, references: list[ReferenceT], worlds: int, device: str, cfg,
         *, seed: int, training: bool, observe, evaluate, record: bool = False,
         curriculum: CurriculumCfg | None = None,
     ):
         if not references or worlds < 1 or (record and (worlds != 1 or len(references) != 1 or training)):
             raise ValueError("Recording requires a one-world, one-reference evaluation")
         self.reference = ref = references[0]
-        if any(
-            x.manifest["files"]["scene.mjb"] != ref.manifest["files"]["scene.mjb"]
-            or x.manifest["layout"] != ref.manifest["layout"] or x.servo != ref.servo
-            or x.substeps != ref.substeps or abs(x.control_dt - ref.control_dt) > 1e-8
-            for x in references
-        ):
-            raise ValueError("A reference bank must share the compiled model, layout, servo and source clock")
+        if any(x.batch_signature != ref.batch_signature or abs(x.control_dt - ref.control_dt) > 1e-8
+               for x in references):
+            raise ValueError("A reference bank must share the compiled model, layout, controls and source clock")
         self.num_envs, self.device, self.cfg = worlds, device, cfg
         self.training, self.record = training, record
         self.observe, self.evaluate = observe, evaluate
@@ -57,7 +44,7 @@ class TrackingEnv(VecEnv):
         self.common_step_counter = 0
         self.max_episode_length = max(len(x.frames) for x in references) - 1
         self.model = mujoco.MjModel.from_binary_path(str(ref.model_path))
-        self.num_actions = 6 + self.model.nu
+        self.num_actions = self.action_size(ref)
         self.binding = ref.binding
         self.physics = WarpBackend(self.model, worlds, device, cfg.nconmax, cfg.njmax)
         self.physics_report = physics_metadata(self.model, "warp", nconmax=cfg.nconmax, njmax=cfg.njmax)
@@ -75,31 +62,25 @@ class TrackingEnv(VecEnv):
         self.exposure = torch.zeros(len(references), dtype=torch.long, device=device)
         self.data = self.sim.data
 
-        self.wrist_ref = torch.cat([self._array(x.wrist) for x in references])
-        self.finger_ref = torch.cat([self._array(x.fingers) for x in references])
         self.object_ref = torch.cat([self._array(x.object) for x in references])
         self.initial_qpos = torch.stack([self._array(x.initial_qpos) for x in references])
         self.initial_qvel = torch.stack([self._array(x.initial_qvel) for x in references])
         self.initial_ctrl = torch.stack([self._array(x.initial_ctrl) for x in references])
         self.finger_q = self.binding.finger_q.tolist()
         self.finger_v = self.binding.finger_v.tolist()
-        self.limits = self._array(self.binding.finger_range)
-        self.joint_range = self._array(self.model.jnt_range[self.model.actuator_trnid[:, 0]])
+        self.joint_range = self._array(joint_ranges(self.model, self.binding))
         gravity = self._array(self.model.opt.gravity)
         self.up = -gravity / gravity.norm()
         self.weight = self.model.body_mass[self.binding.object_body] * float(gravity.norm())
-        self.gravity_force = -float(self.model.body_subtreemass[self.binding.wrist_body]) * gravity
-        self.controller = FloatingWristController(
-            ref.servo, cfg, self.limits, self.gravity_force, ref.control_dt, ref.substeps,
-        )
-        self.read_wrist = partial(self.physics.wrist_state, self.binding)
+        self.setup_control(references, gravity)
         self.substep_ctrl = torch.empty((ref.substeps, self.model.nu), device=device) if record else None
-        self.substep_wrist = torch.empty((ref.substeps, 6), device=device) if record else None
+        wrist_channels = 6 if self.binding.wrist_dof is not None else 0
+        self.substep_wrist = torch.empty((ref.substeps, wrist_channels), device=device) if record else None
         self.substep_contacts = torch.empty((ref.substeps, 6), device=device) if record else None
         self.reset(self.world_ids)
 
     @property
-    def unwrapped(self) -> TrackingEnv:
+    def unwrapped(self) -> ReferenceTrackingEnv:
         return self
 
     def _array(self, data):
@@ -172,11 +153,9 @@ class TrackingEnv(VecEnv):
         advanced = frame.ne(0)[:, None]
         bind = self.binding
         qpos = self.initial_qpos[slot].clone()
-        qpos[:, bind.wrist_pos] = torch.where(advanced, self.wrist_ref[ref_id], qpos[:, bind.wrist_pos])
         qpos[:, bind.object_pos] = torch.where(advanced, self.object_ref[ref_id], qpos[:, bind.object_pos])
-        qpos[:, self.finger_q] = torch.where(advanced, self.finger_ref[ref_id], qpos[:, self.finger_q])
-        self.physics.set_state(ids, qpos, torch.where(advanced, 0.0, self.initial_qvel[slot]),
-                               torch.where(advanced, self.finger_ref[ref_id], self.initial_ctrl[slot]))
+        ctrl = self.reset_reference(qpos, self.initial_ctrl[slot].clone(), ref_id, advanced)
+        self.physics.set_state(ids, qpos, torch.where(advanced, 0.0, self.initial_qvel[slot]), ctrl)
         self.episode_length_buf[ids] = 0
         for total in self.episode_reward_sums.values():
             total[ids] = 0
@@ -187,28 +166,31 @@ class TrackingEnv(VecEnv):
     def get_observations(self) -> TensorDict:
         return TensorDict({"policy": self.observe(self)}, batch_size=[self.num_envs])
 
-    def read_state(self) -> TrackingState:
-        bind, data = self.binding, self.data
-        return TrackingState(data.qpos[:, bind.wrist_pos], data.qpos[:, bind.object_pos],
-                             data.qpos[:, self.finger_q], data.qvel[:, self.finger_v],
-                             data.qvel[:, bind.wrist_dof], data.qvel[:, bind.object_dof])
+    def action_size(self, reference) -> int:
+        raise NotImplementedError
+
+    def setup_control(self, references, gravity) -> None:
+        raise NotImplementedError
+
+    def reset_reference(self, qpos, ctrl, ref_id, advanced):
+        raise NotImplementedError
+
+    def commands(self, action, index):
+        raise NotImplementedError
 
     def object_pose(self) -> torch.Tensor:
         return self.data.qpos[:, self.binding.object_pos]
 
     def _drive(self, action: torch.Tensor) -> torch.Tensor:
-        """Bounded wrist generalized efforts and finger targets at physics rate."""
         index = self.offsets[self.slot] + self.frame
-        commands = self.controller.commands(
-            action, self.wrist_ref[index], self.wrist_ref[index + 1],
-            self.finger_ref[index], self.finger_ref[index + 1], self.read_wrist,
-        )
-        for substep, (ctrl, wrench) in enumerate(commands):
+        for substep, (ctrl, wrench) in enumerate(self.commands(action, index)):
             self.physics.write_controls(ctrl)
-            self.physics.apply_wrist_effort(self.binding.wrist_dof, wrench)
+            if wrench is not None:
+                self.physics.apply_wrist_effort(self.binding.wrist_dof, wrench)
             if self.record:
                 self.substep_ctrl[substep].copy_(ctrl[0])
-                self.substep_wrist[substep].copy_(wrench[0])
+                if wrench is not None:
+                    self.substep_wrist[substep].copy_(wrench[0])
             self.physics.step()
             if self.record:
                 self.substep_contacts[substep, :5].copy_(self.contacts.measure()[0, :5])
@@ -250,11 +232,11 @@ class TrackingEnv(VecEnv):
             "time_outs": torch.zeros_like(terminated), "final_obs": final_obs, "failed": failed,
             "log": log,
         }
+        if self.curriculum is not None:
+            log.update(self.curriculum.complete(terminated, failed))
         if self.training and bool(terminated.any()):
             log["Episode/source_complete"] = (~failed[terminated]).float()
             log.update({f"EpisodeReward/{name}": total[terminated] for name, total in self.episode_reward_sums.items()})
-            if self.curriculum is not None:
-                log.update(self.curriculum.complete(terminated, failed))
             self.reset(self.world_ids[terminated])
             obs = self.get_observations()
         else:
@@ -262,3 +244,12 @@ class TrackingEnv(VecEnv):
         if self.curriculum is not None:
             log["Curriculum/stage"] = self.curriculum.stage
         return obs, reward, terminated, extras
+
+
+def __getattr__(name):
+    # Keep downstream floating-hand factories and older imports working.
+    if name in ("TrackingEnv", "TrackingState"):
+        from .floating_hand import environment
+
+        return getattr(environment, name)
+    raise AttributeError(name)

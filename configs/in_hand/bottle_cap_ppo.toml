@@ -1,0 +1,16 @@
+seed = 42
+worlds = 64
+steps_per_world = 32
+iterations = 300
+learning_rate = 0.0003
+
+[experiment]
+task = "in_hand.bottle_cap"
+scene = "wuji_hand2_bottle.toml"
+backend = "warp"
+nconmax = 128
+njmax = 384
+
+[task]
+horizon = 300
+resistance_nm = 0.003

@@ -36,3 +36,19 @@ def test_promotion_checks_support_and_ignores_episodes_from_an_older_stage():
     assert restored.progress() == dict(stage=1, episodes=0, successes=0)
     restored.complete(first_done, no_failure)
     assert restored.stage == 2
+
+
+def test_distributed_course_uses_remote_episodes_even_without_local_terminations(monkeypatch):
+    import torch.distributed as dist
+
+    stage = ResetStage(random_start_fraction=0.5, min_episodes=2, success_rate=0.5)
+    course = ResetCurriculum(CurriculumCfg((stage, stage)), 2, "cpu")
+
+    def peer_counts(local):
+        local.add_(torch.tensor([2, 1]))
+
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "all_reduce", peer_counts)
+    no_terminations = torch.zeros(2, dtype=torch.bool)
+    result = course.complete(no_terminations, no_terminations)
+    assert result["Curriculum/success_rate"] == 0.5 and course.stage == 1

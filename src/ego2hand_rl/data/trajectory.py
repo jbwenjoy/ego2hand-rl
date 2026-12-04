@@ -30,9 +30,9 @@ class Trajectory:
         return array[:, [indices[name] for name in expected]]
 
 
-def load_trajectory(path: Path, world_frame: str) -> Trajectory:
+def load_trajectory(path: Path, world_frame: str, *, joint_space: bool = False) -> Trajectory:
     arrays = load_arrays(path)
-    required = {"frames", "time_s", "wrist", "object"}
+    required = {"frames", "time_s", "object", "joints" if joint_space else "wrist"}
     if missing := required - arrays.keys():
         raise ValueError(f"Trajectory is missing {sorted(missing)}")
     frames, times = arrays["frames"], arrays["time_s"]
@@ -40,7 +40,7 @@ def load_trajectory(path: Path, world_frame: str) -> Trajectory:
         raise ValueError("Expected strictly increasing source frame IDs")
     if times.shape != frames.shape or times.dtype.kind != "f" or not np.isfinite(times).all() or np.any(np.diff(times) <= 0):
         raise ValueError("Expected finite, increasing source sample times in seconds")
-    for name in ("wrist", "object"):
+    for name in (("object",) if joint_space else ("wrist", "object")):
         poses = arrays[name]
         if poses.shape != (len(frames), 7) or poses.dtype.kind != "f" or not np.isfinite(poses).all():
             raise ValueError(f"Expected {name} poses with shape ({len(frames)}, 7)")

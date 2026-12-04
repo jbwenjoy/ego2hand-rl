@@ -1,10 +1,11 @@
 seed = 42
-worlds = 128
+worlds = 512
 steps_per_world = 24
-iterations = 160
+iterations = 1000
 learning_rate = 0.0003
 
 [experiment]
+task = "in_hand.reorient"
 scene = "wuji_hand2_cube.toml"
 backend = "warp"
 nconmax = 128

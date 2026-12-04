@@ -8,7 +8,7 @@ from mjlab.sim import MujocoCfg, Simulation, SimulationCfg
 import torch
 import warp as wp
 
-from ego2hand_rl.assets.scenes.mujoco import Binding
+from ego2hand_rl.assets.scenes.mujoco import Binding, joint_ranges
 from ego2hand_rl.envs.integrity import PhysicsStepError
 from ego2hand_rl.utils.tensors import restore, snapshot
 
@@ -278,7 +278,7 @@ class WarpReplay:
         self.sim.data.qvel[0].copy_(array(command.qvel[0]))
         self.sim.data.ctrl[0].copy_(array(command.initial_ctrl))
         self.ctrl, self.wrist = array(command.ctrl), array(command.wrist)
-        self.joint_range = array(model.jnt_range[model.actuator_trnid[:, 0]])
+        self.joint_range = array(joint_ranges(model, binding))
         self.finger_q = binding.finger_q.tolist()
         self.summary = torch.empty(7, device=device)
         self.substep = 0

@@ -55,6 +55,10 @@ class HandPhysics:
             raise ValueError("Reorientation requires a fixed palm and an independently free passive object")
         self.channels, self.limits = _bind_position_drives(model, scene.joints, scene.home)
         self.sim = make_backend(model, backend, worlds, device)
+        # The palm is fixed by this scene, so its world orientation is invariant.
+        initial = mujoco.MjData(model)
+        mujoco.mj_kinematics(model, initial)
+        self.palm_orientation = torch.as_tensor(initial.xquat[palm].copy(), device=device, dtype=torch.float32)
         self.object_body = obj
         self.substeps = scene.substeps
         self.report = physics_metadata(model, backend.engine, nconmax=backend.nconmax, njmax=backend.njmax)

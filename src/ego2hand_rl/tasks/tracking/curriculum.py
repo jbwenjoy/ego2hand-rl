@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from math import isfinite
 
 import torch
+import torch.distributed as dist
 
 from ego2hand_rl.utils.tensors import restore, snapshot
 
@@ -91,7 +92,10 @@ class ResetCurriculum:
         success = active & ~failed
         if stage.min_airborne_support_fraction is not None:
             success &= (self.airborne > 0) & (self.supported >= self.airborne * stage.min_airborne_support_fraction)
-        completed, successful = torch.stack((active.sum(), success.sum())).tolist()
+        counts = torch.stack((active.sum(), success.sum()))
+        if dist.is_initialized():
+            dist.all_reduce(counts)
+        completed, successful = counts.tolist()
         self.episodes += completed
         self.successes += successful
         if self.episodes < stage.min_episodes:

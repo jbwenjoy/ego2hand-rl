@@ -11,7 +11,7 @@ from ego2hand_rl.utils.artifacts import member_pin
 from ego2hand_rl.utils.json import write_json
 
 
-def record_rollout(env, reference, cfg, task, policy, agent, receipt, output, device) -> dict:
+def record_rollout(env, reference, cfg, task, policy, agent, receipt, output, device, *, manifest=None) -> dict:
     start = time.perf_counter()
     data = env.data
 
@@ -50,6 +50,16 @@ def record_rollout(env, reference, cfg, task, policy, agent, receipt, output, de
         frame_end=np.arange(len(positions)) * reference.substeps, ctrl=np.concatenate(controls), wrist=np.concatenate(wrenches),
     )
     np.savez_compressed(output / "observed.npz", tips=np.stack(tips), contacts=np.stack(contacts))
+    joint_artifact = {}
+    if hasattr(reference, "actuator"):
+        np.savez_compressed(
+            output / "joints.npz", names=np.asarray(reference.layout.joint_names),
+            frames=reference.frames[:len(positions)], position_rad=np.stack(positions)[:, reference.binding.finger_q],
+            velocity_rad_s=np.stack(velocities)[:, reference.binding.finger_v],
+            target_rad=np.concatenate(controls)[:, list(reference.actuator)],
+            target_period_s=reference.control_dt / reference.substeps,
+        )
+        joint_artifact["joints"] = member_pin(output / "joints.npz")
     report = dict(
         schema="ego2hand.controls.v1", reference=reference.identity, frames=len(positions),
         stop_reason="object_tracking" if failed else "source_end", source_end_frame=int(reference.frames[len(positions) - 1]),
@@ -60,6 +70,8 @@ def record_rollout(env, reference, cfg, task, policy, agent, receipt, output, de
         physics=physics_metadata(env.model, "warp", nconmax=cfg.task.nconmax, njmax=cfg.task.njmax),
         task=task.name, policy_interface=task.policy_interface, code=source_hashes(),
         controls=member_pin(output / "controls.npz"), observed=member_pin(output / "observed.npz"),
+        **joint_artifact,
+        **({"policy": manifest["actor"]} if manifest else {}),
     )
     write_json(output / "rollout.json", report)
     return report

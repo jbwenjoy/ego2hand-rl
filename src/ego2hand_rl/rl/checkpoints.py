@@ -1,6 +1,6 @@
 """Dependency, code and model provenance for training artifacts."""
 
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import torch
@@ -9,7 +9,13 @@ from ego2hand_rl.utils.artifacts import member_pin, verify_file_pin
 
 
 def stack_versions() -> dict:
-    return {name: version(name) for name in ("mujoco", "mujoco-warp", "mjlab", "rsl-rl-lib", "torch", "warp-lang")}
+    result = {}
+    for name in ("mujoco", "mujoco-warp", "mjlab", "rsl-rl-lib", "torch", "warp-lang"):
+        try:
+            result[name] = version(name)
+        except PackageNotFoundError:
+            result[name] = None
+    return result
 
 
 def source_hashes() -> dict:

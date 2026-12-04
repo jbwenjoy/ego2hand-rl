@@ -1,0 +1,1 @@
+"""Object definitions independent of task objectives."""

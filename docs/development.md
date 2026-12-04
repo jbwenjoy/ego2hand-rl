@@ -1,8 +1,31 @@
-# 新增任务和训练器配置
+# 任务、场景与训练工作流
 
-`tasks/tracking/environment.py` 维护参考进度、复位和观测回调。`controllers/floating_wrist.py` 生成指角和腕部广义力，`envs/backends` 执行子步和物理检查。`tasks/in_hand` 使用命名位置目标控制固定基座单手。任务工厂负责装配环境，学习器接收环境工厂和训练配置。
+一个实验用 TOML 选择任务、参考包或场景、仿真后端和学习器。任务包说明学习目标、观测、动作、奖励和终止。场景配方说明实体、初始位姿和物理设置。装配从 `workflows.py` 进入，由 `TaskRun` 把输入交给任务环境工厂。RSL-RL 接收向量环境，仿真后端负责物理步进。
 
-新增任务从 `TaskSpec` 接入。有示范任务使用准备好的参考包。场景任务提供 `load_scene(recipe, robot_model, *, engine)` 返回带来源记录的场景，以及 `evaluate` 完成闭环评测。按相同命名顺序从后端读取状态和写入关节目标。策略接口版本覆盖观测顺序、动作语义和控制周期。场景配方可参考 [单手重定向](in_hand.md)。
+```text
+src/ego2hand_rl/
+├── tasks/
+│   ├── tracking/                 参考复位、帧推进、奖励、课程与控制记录
+│   │   ├── floating_hand/        tracking
+│   │   └── arm_hand_object/      tracking.arm_hand_object
+│   └── in_hand/
+│       ├── reorient/             in_hand.reorient
+│       ├── spin/                 in_hand.spin
+│       └── bottle_cap/           in_hand.bottle_cap
+├── assets/                       机器人、物体及场景装配
+├── controllers/                  低层动作转换
+├── data/                         命名轨迹和冻结参考包
+├── envs/                         物理后端、重放和渲染
+└── rl/                           学习器、训练存档及独立策略
+```
+
+内置任务由 `tasks/<family>/<task>/__init__.py` 导出 `TASK`。任务配置、环境工厂和评测入口通常在包内的 `task.py`。新增内置任务时，在 `tasks/__init__.py` 的内置表加上它的 ID 和包路径。下游项目也可以使用 Python 入口点。
+
+浮动腕和带臂共用 `ReferenceTrackingEnv` 及跟踪奖励，有各自的动作、状态和观测。两项方块任务共用一个场景配方、手指控制和物理接口。瓶盖通过 mjlab 的 `ManagerBasedRlEnv` 组合动作、观测、复位、奖励和终止，再适配同一个 PPO 入口。
+
+`TaskSpec` 声明支持的算法和评测后端。场景任务提供 `load_scene(recipe, robot_model, *, engine)` 与 `evaluate(...)`。实现 Warp 和原生 MuJoCo 评测的任务可以声明 `sim2sim_episode_keys`，工作流会按回合顺序核对种子及这些字段。任务回执定义自己的指标。
+
+跟踪批量采样校验编译模型、布局、控制和时钟。独立 actor 校验命名观测与动作顺序、单位、尺度和控制周期。兼容场景可以使用不同的执行器排列和物理子步。变更策略语义时更新 `policy_interface`，保持同一任务的旧 ID 用于读取历史产物。
 
 ## 新增跟踪任务
 
@@ -59,6 +82,27 @@ smooth_tracking = "my_tasks.smooth:SMOOTH"
 
 课程只在训练中生效，推理从首帧开始。`Curriculum/*` 记录阶段和晋级评估，`run.json` 保存阶段进度。PPO 续训在已保存阶段启动新回合，SAC 同时恢复正在采样的各世界阶段和奖励累计值。
 
-## 续训和推理
+## 长训练与产物
 
-`configs/tracking/sac_imagination.toml` 启用可选的 PyTorch 世界模型。`train --resume` 从匹配的训练目录继续。PPO 恢复学习器后开始新的采样分段。SAC 同时恢复经验池、仿真状态和随机数状态。场景任务的可移植 actor 可以从训练产物的 `policy/` 单独拷贝。安装和验证命令见 [运行环境](../environments/README.md)。
+`train` 在输出目录写入 `launch.json` 和 `progress.json`。训练在第一个学习更新、配置的存档周期和最后一个更新保存完整检查点。之后才原子更新 `latest.json`。使用同一训练输入和配方继续训练，输出指向新的目录。
+
+```bash
+ego2hand train --config configs/in_hand/reorient_ppo.toml --robot-model "$WUJI_HAND2_MJCF" \
+  --checkpoint-every 50 --out runs/cube-base
+ego2hand train --config configs/in_hand/reorient_ppo.toml --robot-model "$WUJI_HAND2_MJCF" \
+  --resume runs/cube-base --worlds 256 --iterations 100 --out runs/cube-continued
+```
+
+`--resume` 可传训练目录、具体的 `checkpoints/00000050` 目录或该目录的 `model.pt`。每段 `iterations` 是新增学习更新数。回执的 `environment_steps` 是本段采样量，`total_environment_steps` 是跨段累计。早期 SAC 回执只在 `environment_steps` 中存储累计量。PPO 恢复学习器和任务进度，然后开启新回合。PPO 可调整总环境数，重定向和持续旋转还允许调整任务声明的目标、奖励和回合限制。SAC 从完整检查点恢复学习器、经验池、环境状态和随机数状态，采样规模保持一致。
+
+内置任务的每个完整检查点包含 `policy/actor.pt` 和 `policy/policy.json`，可以用 `infer --policy` 加载。使用 `--onnx` 在最后一个检查点同时生成动态批量的 `actor.onnx`。旧训练目录中的 `model.pt` 和 `run.json` 仍可通过 `infer --run` 读取。安装可选依赖 `.[train,onnx,render,wandb]` 可使用全部训练工具。运行环境见 [依赖与设备](../environments/README.md)。
+
+`[run]` 支持 `checkpoint_every`、`logger`、`wandb_project`、`action_diagnostics`、`video_every` 和 `onnx`，也可传对应命令行选项。默认写 TensorBoard。指定 `--logger wandb --wandb-project PROJECT` 可同步指标。动作诊断记录原始动作峰值、归一化边界内的峰值和被裁剪的分量比例。周期录像用当前存档另起评测，产物写入训练目录的 `videos/`。场景录像使用原生 MuJoCo。WSL 无窗口渲染可设置 `MUJOCO_GL=egl`。
+
+单机多 GPU PPO 使用 `torchrun`。下面的命令中，`--worlds 512` 表示每卡 256 个环境。RSL-RL 同步梯度，每轮更新后合并本轮新增观测统计，跟踪课程按各卡汇总的回合推进。仅主进程写训练产物。
+
+```bash
+torchrun --standalone --nproc-per-node=2 -m ego2hand_rl.cli train \
+  --config configs/in_hand/reorient_ppo.toml --robot-model "$WUJI_HAND2_MJCF" \
+  --device cuda:0 --worlds 512 --out runs/cube-twogpu
+```

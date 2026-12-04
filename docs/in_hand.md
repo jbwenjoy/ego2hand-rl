@@ -37,3 +37,31 @@ ego2hand sim2sim --zero --task in_hand.reorient --config configs/in_hand/reorien
 ## Isaac Sim PhysX
 
 用 [Isaac 运行环境](../environments/README.md#isaac-sim-physx) 启动同一个 `infer` 入口。设置与 MuJoCo 相同的 `--seed` 和 `--episodes`。报告记录实际 PhysX 配置、actor 摘要和每回合目标。该适配器支持单个 CPU 仿真世界，使用官方右手 MJCF 导入的 articulation 和 USD 方块。基座位姿在动态初始化后核验。接触、摩擦组合与求解使用 PhysX 的语义。
+
+
+## 持续旋转方块
+
+`in_hand.spin` 与重定向使用同一个 `wuji_hand2_cube.toml`。配置 `axis_palm` 为掌坐标系轴，`target_speed_rad_s` 的符号指定旋转方向。评测记录匹配目标的步数比例、最长连续匹配长度、平均角速度与偏轴误差。达到连续匹配条件后继续运行到回合上限或掉落。默认 PPO 预算为 8,192 环境 × 24 步 × 5,000 更新。重定向配方为 512 × 24 × 1,000。用 `--worlds` 和 `--iterations` 可快速检查流程。
+
+```bash
+export WUJI_HAND2_MJCF=/path/to/hand2/hand2_2/body/mjcf/right.xml
+scripts/train_spin.sh --worlds 64 --iterations 10 --out runs/spin
+scripts/eval_spin.sh --policy runs/spin/policy --episodes 4 --out runs/spin-native
+MUJOCO_GL=egl scripts/render_spin.sh runs/spin-native --out runs/spin.mp4
+ego2hand sim2sim --policy runs/spin/policy --scene configs/in_hand/wuji_hand2_cube.toml \
+  --robot-model "$WUJI_HAND2_MJCF" --episodes 8 --out runs/spin-sim2sim
+```
+
+## 瓶盖
+
+`in_hand.bottle_cap` 使用程序生成的瓶身、盖和螺纹代理，以及外部 Wuji Hand 2 MJCF。动作由手指位置目标和预抓掌坐标下的腕位姿增量组成。转动与轴向滑动由螺距约束耦合，达到旋出角度与位移后释放自由瓶盖。盖抬离后连续检测到拇指和对侧手指接触才计为成功。场景参数见 `wuji_hand2_bottle.toml`。
+
+```bash
+ego2hand train --config configs/in_hand/bottle_cap_ppo.toml --robot-model "$WUJI_HAND2_MJCF" --out runs/cap
+ego2hand infer --policy runs/cap/policy --scene configs/in_hand/wuji_hand2_bottle.toml \
+  --robot-model "$WUJI_HAND2_MJCF" --benchmark --episodes 16 --out runs/cap-benchmark
+```
+
+默认 PPO 配方是 64 环境 × 32 步 × 300 更新，固定阻力为 0.003 N·m。可在 `[[task.resistance_profile]]` 设置从 `from_turns` 开始的 `torque_nm`，在 `[[task.resistance_curriculum]]` 设置从 `from_environment_steps` 启用的阻力 `multiplier`。训练按全局采样量推进并随存档恢复。评测使用配置的扭矩曲线。随机化由 `cap_scale_range` 和 `bottle_xy_range_m` 配置，后者是 XY 各轴的对称最大偏移。
+
+`infer --benchmark` 运行当前配置及标称、仅随机盖尺寸、仅随机瓶身 XY、两者同时随机四组基准。各组共享种子并报告成功率、释放率、仿真耗时和峰值旋出圈数。瓶盖的训练与评测使用 mjlab Warp 和 PPO。
